@@ -1,0 +1,401 @@
+/**
+ * Unit tests for the mode cycle. Loads client.js with a stubbed module loader,
+ * then drives the registered command against fake services: the session list
+ * and projections, the command and goal Remotes, the composer input, and the
+ * shortcut registry. No browser, no Harness packages.
+ */
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { pathToFileURL } from 'node:url'
+
+let captured = null
+globalThis.window = {
+  __ModuleLoader__: {
+    load(registration) {
+      captured = registration
+    },
+  },
+}
+
+const fakeReact = {
+  createElement: (type, props, ...children) => ({ type, props, children }),
+  useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
+  useEffect: () => {},
+}
+
+globalThis.document = { querySelector: () => null, querySelectorAll: () => [] }
+
+await import(pathToFileURL(new URL('../client.js', import.meta.url).pathname).href)
+const plugin = captured.factory(() => fakeReact)
+
+/** Let every pending microtask and timer callback of one switch settle. */
+async function flush() {
+  for (let index = 0; index < 8; index += 1) await new Promise(resolve => setImmediate(resolve))
+}
+
+/** A DOM stand-in that answers the two closest() probes the plugin asks. */
+function element({ composer = false, side = false } = {}) {
+  return {
+    closest(selector) {
+      if (selector.includes('data-composer-input')) return composer ? {} : null
+      if (selector.includes('data-sidebar-right-session')) return side ? {} : null
+      return null
+    },
+  }
+}
+
+const page = () => ({ modal: null, region: 'page', target: null })
+const composer = () => ({ modal: null, region: 'editable', target: element({ composer: true }) })
+const foreignInput = () => ({ modal: null, region: 'editable', target: element() })
+
+const success = { ok: true, value: { result: { kind: 'success', text: '' } } }
+
+/**
+ * Build one fake Client context and apply the plugin to it.
+ * @param options - session rows, plan and goal projections, draft, and Remote answers.
+ * @returns the registered command, recorded calls, and a toast reader.
+ */
+function createHarness(options = {}) {
+  const state = {
+    rows: options.rows ?? [{ id: 's1', retainedBy: { mainView: 1 } }],
+    plan: 'plan' in options ? options.plan : { active: false, pending: false },
+    goal: options.goal ?? null,
+    goalView: options.goalView,
+    commands: options.commands ?? {},
+    draft: options.draft ?? '',
+    phase: options.phase ?? 'plain',
+    pending: options.pending ?? new Map(),
+    openState: options.openState ?? 'open',
+    create: options.create,
+    menuOpen: options.menuOpen ?? false,
+    registerThrows: options.registerThrows ?? false,
+  }
+  const commands = []
+  const goalReads = []
+  const goalCreates = []
+  const draftWrites = []
+  const registered = []
+  const overlays = []
+  const focused = []
+
+  globalThis.document = {
+    querySelector: selector => (state.menuOpen && /trigger-menu|listbox/u.test(selector) ? {} : null),
+    querySelectorAll: () => [element({ composer: true, side: true }), element({ composer: true })],
+  }
+
+  const bindingOf = id => ({
+    sessionId: id,
+    session: {
+      getSnapshot: () => ({ openState: state.openState }),
+      projections: {
+        faceOf: key => ({
+          getSnapshot: () => (key === 'plan' ? state.plan : key === 'goal' ? state.goal : undefined),
+        }),
+      },
+    },
+  })
+
+  const ctx = {
+    locale: { bind: () => key => key, register: () => () => {} },
+    shortcuts: {
+      register(definition) {
+        if (state.registerThrows) throw new Error('duplicate shortcut command')
+        registered.push(definition)
+        return () => {}
+      },
+    },
+    slots: {
+      inject: (_name, callback) => {
+        callback()
+        return () => {}
+      },
+      register: (registration, component) => {
+        overlays.push({ registration, component })
+        return () => {}
+      },
+    },
+    sessions: {
+      list: { getSnapshot: () => ({ byId: Object.fromEntries(state.rows.map(row => [row.id, row])) }) },
+      binding: id => (state.rows.some(row => row.id === id) ? bindingOf(id) : undefined),
+      using: async (target, _options, operation) => operation({ sessionId: target, binding: bindingOf(target) }),
+    },
+    remote: {
+      commands: {
+        execute: async (_id, line) => {
+          commands.push(line)
+          const answer = state.commands[line]
+          if (typeof answer === 'function') return answer(line)
+          return answer ?? success
+        },
+      },
+      goals: {
+        get: async id => {
+          goalReads.push(id)
+          return { ok: true, value: state.goalView }
+        },
+        ...(state.create === undefined
+          ? {}
+          : {
+              create: async (_id, request) => {
+                goalCreates.push(request)
+                return state.create(request)
+              },
+            }),
+      },
+    },
+    uiSession: {
+      bindingSource: reference => ({
+        getSnapshot: () => ({
+          key: reference.sessionId,
+          hooks: { input: { getSnapshot: () => ({ draft: state.draft, phase: state.phase }) } },
+          props: {
+            inputActions: {
+              setDraft: text => {
+                state.draft = text
+                draftWrites.push(text)
+              },
+              persistDraft: () => {},
+            },
+          },
+        }),
+      }),
+      pendingInteractions: { getSnapshot: () => state.pending },
+    },
+    effect: callback => {
+      const dispose = callback()
+      return typeof dispose === 'function' ? dispose : () => {}
+    },
+  }
+
+  plugin.apply(ctx)
+
+  const harness = {
+    state,
+    commands,
+    goalReads,
+    goalCreates,
+    draftWrites,
+    registered,
+    overlays,
+    focused,
+    definition: registered[0],
+    /** Text of the toast the overlay would render right now, or null. */
+    toast() {
+      const rendered = overlays[0].component()
+      return rendered === null ? null : rendered.children[0]
+    },
+    /** Resolve one keystroke and, when handled, run the switch and wait for it. */
+    async press(context = page()) {
+      const resolution = harness.definition.resolve(context)
+      if (resolution.status === 'handled') resolution.run()
+      await flush()
+      return resolution
+    },
+  }
+  return harness
+}
+
+const pausedGoal = { goal: { id: 'g1', revision: 2, objective: 'ship it', phase: 'paused', maxGoalRounds: 256 } }
+const activeGoal = { goal: { id: 'g1', revision: 3, objective: 'ship it', phase: 'active', maxGoalRounds: 256 } }
+const armedView = { id: 'g1', revision: 3, phase: 'active', activation: 'armed' }
+const disarmedView = { id: 'g1', revision: 3, phase: 'active', activation: 'disarmed' }
+
+test('registers one command bound to Shift+Tab on Desktop macOS and Windows only', () => {
+  const harness = createHarness()
+  assert.equal(harness.registered.length, 1)
+  const definition = harness.definition
+  assert.equal(definition.id, 'konata9.mode.cycle')
+  assert.equal(definition.label(), 'command')
+  assert.deepEqual(definition.defaults, {
+    'desktop:macos': { code: 'Tab', modifiers: ['shift'] },
+    'desktop:windows': { code: 'Tab', modifiers: ['shift'] },
+  })
+  assert.deepEqual(definition.regions, ['page', 'editable'])
+  assert.deepEqual(definition.modals, [])
+  assert.equal(harness.overlays.length, 1)
+  assert.equal(harness.overlays[0].registration.name, 'shell.overlay')
+  assert.equal(harness.toast(), null)
+})
+
+test('reports a refused registration instead of breaking the page', () => {
+  const harness = createHarness({ registerThrows: true })
+  assert.equal(harness.registered.length, 0)
+  assert.equal(harness.toast(), 'duplicate shortcut command')
+})
+
+test('blocks without a session on screen', () => {
+  const harness = createHarness({ rows: [] })
+  const resolution = harness.definition.resolve(page())
+  assert.equal(resolution.status, 'blocked')
+  assert.equal(resolution.reason, 'noSession')
+})
+
+test('passes the keystroke to dialogs, terminals, other inputs, menus and approvals', () => {
+  const cases = [
+    ['modal', { modal: 'settings', region: 'page', target: null }, {}],
+    ['terminal', { modal: null, region: 'terminal', target: null }, {}],
+    ['foreign input', foreignInput(), {}],
+    ['side conversation', { modal: null, region: 'editable', target: element({ composer: true, side: true }) }, {}],
+    ['open menu', composer(), { menuOpen: true }],
+    ['command adjudication', composer(), { phase: 'adjudicating' }],
+    ['claimed command', composer(), { phase: 'claimed' }],
+    ['pending approval', composer(), { pending: new Map([['s1', { key: 'k', kind: 'approval', sessionId: 's1' }]]) }],
+  ]
+  for (const [name, context, options] of cases) {
+    const harness = createHarness(options)
+    assert.equal(harness.definition.resolve(context).status, 'pass', name)
+  }
+})
+
+test('handles the keystroke on the page and inside the composer', () => {
+  const harness = createHarness()
+  assert.equal(harness.definition.resolve(page()).status, 'handled')
+  assert.equal(harness.definition.resolve(composer()).status, 'handled')
+})
+
+test('action -> plan runs /plan', async () => {
+  const harness = createHarness()
+  await harness.press()
+  assert.deepEqual(harness.commands, ['/plan'])
+  assert.equal(harness.toast(), 'modePlan')
+})
+
+test('plan -> goal leaves plan mode and resumes an unfinished goal', async () => {
+  const harness = createHarness({ plan: { active: true, pending: false }, goal: pausedGoal })
+  await harness.press()
+  assert.deepEqual(harness.commands, ['/plan off', '/goal resume'])
+  assert.equal(harness.toast(), 'modeGoal')
+  assert.deepEqual(harness.goalReads, [])
+})
+
+test('plan -> goal resumes an active goal whose continuation is disarmed', async () => {
+  const harness = createHarness({ plan: { active: true, pending: false }, goal: activeGoal, goalView: disarmedView })
+  await harness.press()
+  assert.deepEqual(harness.commands, ['/plan off', '/goal resume'])
+  assert.deepEqual(harness.goalReads, ['s1'])
+  assert.equal(harness.toast(), 'modeGoal')
+})
+
+test('plan -> goal keeps an already armed goal running', async () => {
+  const harness = createHarness({ plan: { active: true, pending: false }, goal: activeGoal, goalView: armedView })
+  await harness.press()
+  assert.deepEqual(harness.commands, ['/plan off'])
+  assert.equal(harness.toast(), 'modeGoal')
+})
+
+test('plan -> goal creates the goal from the draft through the goal Remote', async () => {
+  const harness = createHarness({
+    plan: { active: true, pending: false },
+    draft: '  ship it  ',
+    create: () => ({ ok: true, value: { ref: { id: 'g2', revision: 1 } } }),
+  })
+  await harness.press()
+  assert.deepEqual(harness.commands, ['/plan off'])
+  assert.deepEqual(harness.goalCreates, [{ objective: 'ship it' }])
+  assert.deepEqual(harness.draftWrites, [''])
+  assert.equal(harness.toast(), 'modeGoal')
+})
+
+test('plan -> goal falls back to /goal when the goal Remote has no create', async () => {
+  const harness = createHarness({ plan: { active: true, pending: false }, draft: 'ship it' })
+  await harness.press()
+  assert.deepEqual(harness.commands, ['/plan off', '/goal ship it'])
+  assert.deepEqual(harness.draftWrites, [''])
+  assert.equal(harness.toast(), 'modeGoal')
+})
+
+test('a draft that /goal would read as a control verb is refused and kept', async () => {
+  const harness = createHarness({ plan: { active: true, pending: false }, draft: 'edit the docs' })
+  await harness.press()
+  assert.deepEqual(harness.commands, ['/plan off'])
+  assert.deepEqual(harness.draftWrites, [])
+  assert.equal(harness.toast(), 'goalReserved')
+})
+
+test('plan -> goal with an empty draft fills /goal and focuses the composer', async () => {
+  const harness = createHarness({ plan: { active: true, pending: false }, draft: '   ' })
+  await harness.press()
+  assert.deepEqual(harness.commands, ['/plan off'])
+  assert.deepEqual(harness.draftWrites, ['/goal '])
+  assert.equal(harness.toast(), 'goalPrompt')
+})
+
+test('a pending /plan selection already counts as plan mode', async () => {
+  const harness = createHarness({ plan: { active: false, pending: true } })
+  await harness.press()
+  assert.deepEqual(harness.commands, ['/plan off'])
+  assert.deepEqual(harness.draftWrites, ['/goal '])
+})
+
+test('goal -> action pauses the goal', async () => {
+  const harness = createHarness({ goal: activeGoal, goalView: armedView })
+  await harness.press()
+  assert.deepEqual(harness.commands, ['/goal pause'])
+  assert.equal(harness.toast(), 'modeAction')
+})
+
+test('a goal whose live read failed is not treated as running', async () => {
+  const harness = createHarness({ goal: activeGoal, goalView: { id: 'other', revision: 1, activation: 'armed' } })
+  await harness.press()
+  assert.deepEqual(harness.commands, ['/plan'])
+  assert.equal(harness.toast(), 'modePlan')
+})
+
+test('an unopened session cannot read activation, so its goal does not count as running', async () => {
+  const harness = createHarness({ openState: 'closed', goal: activeGoal, goalView: armedView })
+  await harness.press()
+  assert.deepEqual(harness.goalReads, [])
+  assert.deepEqual(harness.commands, ['/plan'])
+})
+
+test('reports a session without plan mode', async () => {
+  const harness = createHarness({ plan: undefined })
+  await harness.press()
+  assert.deepEqual(harness.commands, [])
+  assert.equal(harness.toast(), 'planUnavailable')
+})
+
+test('reports a refused command with its reason', async () => {
+  const harness = createHarness({ commands: { '/plan': { ok: false, error: { code: 'E', message: 'boom' } } } })
+  await harness.press()
+  assert.equal(harness.toast(), 'boom (E)')
+})
+
+test('reports a command handler error', async () => {
+  const harness = createHarness({
+    plan: { active: true, pending: false },
+    goal: pausedGoal,
+    commands: { '/goal resume': { ok: true, value: { result: { kind: 'error', text: 'rounds exhausted' } } } },
+  })
+  await harness.press()
+  assert.deepEqual(harness.commands, ['/plan off', '/goal resume'])
+  assert.equal(harness.toast(), 'rounds exhausted')
+})
+
+test('reports a refused goal creation and keeps the draft', async () => {
+  const harness = createHarness({
+    plan: { active: true, pending: false },
+    draft: 'ship it',
+    create: () => ({ ok: false, error: { code: 'GOAL_ALREADY_EXISTS', message: 'exists' } }),
+  })
+  await harness.press()
+  assert.deepEqual(harness.draftWrites, [])
+  assert.equal(harness.toast(), 'exists (GOAL_ALREADY_EXISTS)')
+})
+
+test('ignores a second press while a switch is in flight', async () => {
+  let release
+  const gate = new Promise(resolve => {
+    release = resolve
+  })
+  const harness = createHarness({ commands: { '/plan': () => gate.then(() => success) } })
+  harness.definition.resolve(page()).run()
+  await flush()
+  harness.definition.resolve(page()).run()
+  await flush()
+  assert.equal(harness.toast(), 'busy')
+  release()
+  await flush()
+  assert.deepEqual(harness.commands, ['/plan'])
+  assert.equal(harness.toast(), 'modePlan')
+})

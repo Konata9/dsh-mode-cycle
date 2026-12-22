@@ -1,0 +1,161 @@
+# @konata9/dsh-mode-cycle
+
+用 **Shift+Tab** 在 DeepSeek Harness 当前会话的 **行动 / 计划 / 目标** 三种模式间循环切换，
+类似 Cursor 或 OpenCode 的模式切换。模式本身由 DSH 原生能力提供：计划模式是 `/plan`，
+目标是 `/goal`；本插件只负责用一个键在它们之间走一圈。
+
+[English](README.md) · MIT · DSH `0.3.x`
+
+## 功能
+
+本插件注册一个命令 **切换 行动 / 计划 / 目标 模式**（默认 `⇧Tab`）。每按一次走一步：
+
+| 当前模式 | 按下 `⇧Tab` 后 | 实际执行                                    |
+| -------- | -------------- | ------------------------------------------- |
+| 行动     | 计划           | `/plan`                                     |
+| 计划     | 目标           | `/plan off`，再按下面「进入目标」处理       |
+| 目标     | 行动           | `/goal pause`（目标与进度保留，可随时恢复） |
+
+当前模式由 DSH 的状态决定，而不是插件自己的记录：
+
+- 计划模式生效（含尚未落地的 `/plan` 选择）→ **计划**。
+- 否则，存在目标且处于自动续跑（active 且 armed）→ **目标**。
+- 否则 → **行动**。
+
+输入框上方的「计划」徽章和目标栏仍然显示当前状态；切换时底部弹出一条提示（「模式：计划」等）。
+
+### 进入目标
+
+- 有未完成的目标（active / paused / blocked）：`/goal resume`，目标重新开始自动续跑。
+- 没有目标，或上一个目标已完成：
+  - 输入框里有草稿：用草稿创建目标，创建成功后清空草稿。
+  - 草稿为空：往输入框填入 `/goal ` 并聚焦，输入目标后回车即可（这一步不算切换成功）。
+
+创建目标会立即开始自动续跑，这是 DSH goal 的语义；按一次 `⇧Tab` 之后不需要再按回车。
+
+## 快捷键
+
+| 操作                         | macOS  | Windows     | Linux / Web |
+| ---------------------------- | ------ | ----------- | ----------- |
+| 切换 行动 / 计划 / 目标 模式 | `⇧Tab` | `Shift+Tab` | 默认不绑定  |
+
+DSH 的快捷键框架只允许 Desktop 的 macOS 与 Windows 使用「仅 Shift」的默认键位；Linux Desktop 和
+所有 Web 端会拒绝这种默认值，所以这两个平台上命令存在但默认无绑定，可以手动绑一个 DSH 允许的组合。
+
+## 什么时候不触发
+
+`⇧Tab` 在这些情况下保持 DSH 原有行为（离开菜单、反向移动焦点等），不会切换模式：
+
+- 打开了弹窗（设置、快捷键编辑等）。
+- 焦点在终端里。
+- 焦点在输入框里，但不是主对话的输入框（重命名框、侧栏搜索、右侧栏的子对话）。
+- 输入框的斜杠 / 补全 / 引用菜单正在打开，或正在裁决一条命令。
+- 当前会话有待处理的审批、计划评审或提问。
+- 没有选中的会话（此时提示「请先选择一个会话」）。
+
+切换进行中再按会被忽略，并提示「正在切换模式…」。
+
+## 安装
+
+从 npm 安装：
+
+```sh
+dsh plugin --profile desktop add @konata9/dsh-mode-cycle
+```
+
+从 GitHub 安装（无构建脚本，无需授权构建）：
+
+```sh
+dsh plugin --profile desktop add github:Konata9/dsh-mode-cycle
+```
+
+发布 tag 后可以改用 `#v0.1.0` 固定版本。
+
+或从本地目录安装：
+
+```sh
+dsh plugin --profile desktop add /path/to/dsh-mode-cycle
+```
+
+也可以在 Desktop 的 **插件 → 添加插件** 中粘贴包名、Git 地址或本地目录。
+
+## 修改快捷键
+
+**设置 → 通用 → 编辑快捷键**（或 `⌘/Ctrl+/`），找到 **切换 行动 / 计划 / 目标 模式**，录制新的组合键。
+
+## 限制
+
+- 目标不是 DSH 的「模式」，而是一个持久目标加自动续跑。「目标」模式 = 存在目标且续跑已启用；
+  离开时用 `/goal pause` 暂停而不是清除，目标与轮次进度都保留。
+- 从计划进入目标时，如果轮次已经用尽，`/goal resume` 会被拒绝，插件显示原因并保持原状。
+- 目标是否在续跑是进程本地状态，不在会话投影里；插件每次按键都会向 Host 读取一次。
+  会话尚未打开（空白会话）时读不到，未知状态按「没有在续跑」处理。
+- 用草稿创建目标时，草稿若整段是 `clear` / `pause` / `resume` 或以 `edit ` 开头，
+  并且 Host 没有暴露创建接口，会被 `/goal` 解析成控制指令；插件此时拒绝执行并提示换个说法。
+- 插件使用 DSH 客户端服务（`ctx.shortcuts`、`ctx.sessions`、`ctx.uiSession`、`ctx.remote.commands`、
+  `ctx.remote.goals`、`ctx.locale`、`ctx.slots`）与 `shell.overlay` 插槽，并读取输入框的
+  `data-composer-input`、菜单的 `data-trigger-menu` / `role="listbox"`、右侧栏的
+  `data-sidebar-right-session` 标记，均为内部 API。`engines.dsh` 锁定为 `^0.3.0-rc.4`；
+  DSH 更新后若这些接口或标记变化，需要同步更新本插件。
+- 本插件不新增常驻界面：模式指示沿用 DSH 的计划徽章与目标栏。
+
+## 兼容性
+
+面向 DeepSeek Harness `0.3.x`。API 与 DOM 标记的用法已对照 DeepSeek Harness Desktop
+`0.3.0-rc.4` 源码核对；测试使用桩替身，不驱动真实桌面窗口。
+
+## 开发
+
+纯 JavaScript，无构建步骤。
+
+```sh
+node --test          # 单元测试
+npm run lint         # ESLint（flat config）
+npm run format:check # Prettier 检查
+npm run format       # 用 Prettier 重写
+npm run check        # lint + 格式检查 + 测试
+npm run setup        # 安装 Husky 钩子（npm install 后执行一次）
+```
+
+格式由 Prettier（`.prettierrc.json`）负责，正确性规则由 ESLint（`eslint.config.js`，配合
+`eslint-config-prettier`）负责；`.editorconfig` 保持编辑器一致。
+
+包内不含安装脚本，安装时不会执行项目脚本，也不需要构建授权。`npm install` 后执行一次
+`npm run setup` 安装 Husky 钩子；`.husky/pre-commit` 通过 `lint-staged` 只对本次暂存的文件执行
+格式化与自动修复。GitHub Actions（`.github/workflows/ci.yml`）在推送到 `main` 和每个 Pull Request 上，
+用 Node 20 与 22 运行 `npm run check`。
+
+### 发布
+
+发布由 GitHub Actions 通过 npm trusted publishing（OIDC）执行，仓库中不保存 npm token。
+Trusted publishing 只能为已经在 npm 上存在的包配置，因此首次发布请先在已登录 npm 的本地终端执行一次
+（按提示输入 2FA 验证码）：
+
+```sh
+npm publish --access public
+```
+
+然后在 npmjs.com 打开发布后的包，进入 **Settings → Trusted Publishing → Add GitHub Actions**，填写：
+
+- Organization or user：`Konata9`
+- Repository：`dsh-mode-cycle`
+- Workflow filename：`publish.yml`
+- Environment name：留空
+- Allowed actions：勾选 **npm publish**
+
+保存后请在两天内发布下一个版本；未使用的 trusted publisher 配置会过期。过期后删除并重新添加即可。
+
+发布新版本时，先更新 `package.json` 的 `version`，运行 `npm run check`，提交并推送 `main`，再推送对应的 tag：
+
+```sh
+git tag v0.1.1
+git push origin v0.1.1
+```
+
+`v*` tag 会触发 `.github/workflows/publish.yml`：检查 tag 是否正好是 `v` 加 `package.json` 的版本号，
+运行完整检查，并按 npm provenance 发布。它通过 GitHub 的 OIDC token（`id-token: write`）认证，
+因此需要 npm CLI 11.5.1 或更高，不需要仓库 secret。
+
+## 许可证
+
+MIT © Konata9

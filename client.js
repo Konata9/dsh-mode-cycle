@@ -1,0 +1,391 @@
+/**
+ * Client half of @konata9/dsh-mode-cycle.
+ * Registers one keyboard command that cycles the session on screen between
+ * action, plan and goal: Shift+Tab goes action -> plan -> goal -> action.
+ * Plan mode is DSH's own `/plan` state; goal mode is a persisted goal whose
+ * automatic continuation is armed. Mode changes run through DSH's own slash
+ * commands, so the plan badge, the goal bar and the session log stay the
+ * single source of truth. No Harness Client package is imported as a module;
+ * React comes from the browser module table and all collaboration goes
+ * through cordis services.
+ */
+window.__ModuleLoader__.load({
+  id: '@konata9/dsh-mode-cycle',
+  factory(require) {
+    const React = require('react')
+    const namespace = 'konata9ModeCycle'
+    const commandId = 'konata9.mode.cycle'
+    const overlayId = 'konata9-mode-cycle.toast'
+    const SHIFT_TAB = { code: 'Tab', modifiers: ['shift'] }
+    const TOAST_MS = 1800
+    const COMPOSER_INPUT = '[data-composer-input]'
+    const SIDE_CONVERSATION = '[data-sidebar-right-session]'
+    const OPEN_MENU = '[data-trigger-menu], [role="listbox"]'
+
+    const dictionaries = {
+      en: {
+        command: 'Cycle action / plan / goal mode',
+        noSession: 'Select a session first',
+        planUnavailable: 'Plan mode is not available in this session',
+        modeAction: 'Mode: action',
+        modePlan: 'Mode: plan',
+        modeGoal: 'Mode: goal',
+        goalPrompt: 'Type the goal, then press Enter',
+        goalNeedsDraft: 'Type a goal in the composer first',
+        goalReserved: 'The draft starts with a /goal keyword; rephrase it and try again',
+        busy: 'Switching mode…',
+        failed: 'Mode switch failed',
+        createFailed: 'Could not create the goal',
+      },
+      zh: {
+        command: '切换 行动 / 计划 / 目标 模式',
+        noSession: '请先选择一个会话',
+        planUnavailable: '当前会话不支持计划模式',
+        modeAction: '模式：行动',
+        modePlan: '模式：计划',
+        modeGoal: '模式：目标',
+        goalPrompt: '请输入目标后回车',
+        goalNeedsDraft: '请先在输入框里输入目标',
+        goalReserved: '草稿以 /goal 关键字开头，请换个说法再试',
+        busy: '正在切换模式…',
+        failed: '模式切换失败',
+        createFailed: '创建目标失败',
+      },
+    }
+
+    /** Latest notice for the overlay; `seq` keeps a repeated text a new notice. */
+    function createToastStore() {
+      let current = null
+      let seq = 0
+      const listeners = new Set()
+      const publish = () => {
+        for (const listener of [...listeners]) listener()
+      }
+      return {
+        get: () => current,
+        push(text, tone) {
+          current = { text, tone: tone === 'error' ? 'error' : 'info', seq: ++seq }
+          publish()
+        },
+        clear() {
+          if (current === null) return
+          current = null
+          publish()
+        },
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => {
+            listeners.delete(listener)
+          }
+        },
+      }
+    }
+
+    /** Effective plan state: a pending selection already targets the other state. */
+    function effectivePlan(plan) {
+      if (!plan || typeof plan.active !== 'boolean') return undefined
+      return plan.pending ? !plan.active : plan.active
+    }
+
+    /** The mode on screen: plan wins, then an armed active goal, then plain action. */
+    function modeOf(planActive, goal) {
+      if (planActive) return 'plan'
+      if (goal && goal.phase === 'active' && goal.activation === 'armed') return 'goal'
+      return 'action'
+    }
+
+    /** One step around the cycle. */
+    function nextMode(mode) {
+      if (mode === 'action') return 'plan'
+      if (mode === 'plan') return 'goal'
+      return 'action'
+    }
+
+    /** `/goal` reads these leading words as control verbs, so such a draft cannot be an objective. */
+    function collidesWithGoalGrammar(text) {
+      const trimmed = text.trim()
+      const control = trimmed.toLowerCase()
+      return control === 'clear' || control === 'pause' || control === 'resume' || /^edit\s/iu.test(trimmed)
+    }
+
+    /** Whether a goal is running unattended right now. */
+    function isArmed(goal) {
+      return Boolean(goal && goal.phase === 'active' && goal.activation === 'armed')
+    }
+
+    function reasonOf(error, fallback) {
+      if (error && typeof error.message === 'string' && error.message.length > 0) return error.message
+      return fallback
+    }
+
+    /** Typert remotes answer `{ ok, value, error }`; a thrown call is the same failure. */
+    function remoteFailure(response, fallback) {
+      if (!response || response.ok !== false) return null
+      const error = response.error
+      if (error && typeof error.message === 'string' && error.message.length > 0) {
+        return `${error.message}${error.code ? ` (${error.code})` : ''}`
+      }
+      return fallback
+    }
+
+    /** Toast geometry; colors come from the host theme tokens. */
+    function toastStyle(tone) {
+      return {
+        position: 'fixed',
+        left: '50%',
+        bottom: '132px',
+        transform: 'translateX(-50%)',
+        zIndex: 1000,
+        padding: '8px 14px',
+        borderRadius: 'var(--dsw-radius-panel)',
+        background: 'var(--dsw-alias-bg-layer-2)',
+        border: '1px solid var(--dsw-alias-border-l2)',
+        boxShadow: 'var(--dsw-elevation-prominent)',
+        color: tone === 'error' ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-label-primary)',
+        fontSize: '13px',
+        lineHeight: '20px',
+        whiteSpace: 'nowrap',
+        pointerEvents: 'none',
+      }
+    }
+
+    return {
+      inject: ['locale', 'shortcuts', 'slots', 'sessions', 'remote', 'remote.commands', 'remote.goals', 'uiSession'],
+      apply(ctx) {
+        const t = ctx.locale.bind(namespace)
+        const toasts = createToastStore()
+        const inFlight = new Set()
+
+        ctx.effect(() => ctx.locale.register(namespace, dictionaries), 'mode-cycle: dictionaries')
+
+        /** The session the main conversation shows, or undefined without a selected workspace. */
+        const mainSession = () =>
+          Object.values(ctx.sessions.list.getSnapshot().byId).find(row => (row.retainedBy.mainView ?? 0) > 0)
+
+        /** Composer input of one session: its published state and the public draft actions. */
+        const inputOf = sessionId => {
+          try {
+            const binding = ctx.sessions.binding(sessionId)
+            if (binding === undefined) return undefined
+            const value = ctx.uiSession.bindingSource({ sessionId, binding }).getSnapshot()
+            const input = value && value.hooks ? value.hooks.input : undefined
+            if (!input || typeof input.getSnapshot !== 'function') return undefined
+            return { state: input.getSnapshot(), actions: value.props ? value.props.inputActions : undefined }
+          } catch (error) {
+            console.warn('[mode-cycle] composer input is unavailable:', error)
+            return undefined
+          }
+        }
+
+        /** Write one draft through the composer, keeping the persisted draft in step. */
+        const writeDraft = (input, text) => {
+          const actions = input ? input.actions : undefined
+          if (!actions || typeof actions.setDraft !== 'function') return false
+          actions.setDraft(text)
+          if (typeof actions.persistDraft === 'function') actions.persistDraft()
+          return true
+        }
+
+        /** Hand the keyboard back to the main composer, if one is on screen. */
+        const focusComposer = () => {
+          if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return
+          for (const editor of document.querySelectorAll(COMPOSER_INPUT)) {
+            if (typeof editor.closest === 'function' && editor.closest(SIDE_CONVERSATION)) continue
+            if (typeof editor.focus === 'function') editor.focus()
+            return
+          }
+        }
+
+        /**
+         * Whether another owner has this keystroke: dialogs, terminals, other inputs, open menus, approvals.
+         * @param context - synchronous input owner and modal state of this keystroke.
+         * @param sessionId - session on screen, or undefined without a selected workspace.
+         */
+        const ownedElsewhere = (context, sessionId) => {
+          if (context.modal !== null) return true
+          if (context.region === 'terminal') return true
+          const target = context.target
+          if (target && typeof target.closest === 'function') {
+            if (target.closest(SIDE_CONVERSATION)) return true
+            if (context.region === 'editable' && !target.closest(COMPOSER_INPUT)) return true
+          }
+          if (sessionId === undefined) return false
+          if (ctx.uiSession.pendingInteractions.getSnapshot().get(sessionId) !== undefined) return true
+          const input = inputOf(sessionId)
+          if (input && (input.state.phase === 'adjudicating' || input.state.phase === 'claimed')) return true
+          return typeof document !== 'undefined' && document.querySelector(OPEN_MENU) !== null
+        }
+
+        /** Run one slash command through the Host; a refused or failed command reports its reason. */
+        const runCommand = async (sessionId, line) => {
+          try {
+            const result = await ctx.remote.commands.execute(sessionId, line, [])
+            const failure = remoteFailure(result, t('failed'))
+            if (failure !== null) return { ok: false, reason: failure }
+            if (result.value === undefined) return { ok: false, reason: `${t('failed')}: ${line}` }
+            const outcome = result.value.result
+            if (outcome && outcome.kind === 'error') return { ok: false, reason: outcome.text || t('failed') }
+            return { ok: true }
+          } catch (error) {
+            return { ok: false, reason: reasonOf(error, t('failed')) }
+          }
+        }
+
+        /** Live goal view; activation is process-local and absent from the projection. */
+        const readGoal = async sessionId => {
+          try {
+            return await ctx.sessions.using(sessionId, { source: 'modeCycle' }, async reference => {
+              if (reference.binding.session.getSnapshot().openState !== 'open') return undefined
+              const response = await ctx.remote.goals.get(sessionId)
+              return remoteFailure(response, '') === null ? response.value : undefined
+            })
+          } catch (error) {
+            console.warn('[mode-cycle] goal read failed:', error)
+            return undefined
+          }
+        }
+
+        /** Everything one switch decision needs, read fresh from the session on screen. */
+        const readState = async sessionId => {
+          const binding = ctx.sessions.binding(sessionId)
+          if (binding === undefined) return { ok: false, reason: t('noSession') }
+          const plan = effectivePlan(binding.session.projections.faceOf('plan').getSnapshot())
+          if (plan === undefined) return { ok: false, reason: t('planUnavailable') }
+          const projection = binding.session.projections.faceOf('goal').getSnapshot()
+          let goal = projection && projection.goal ? projection.goal : undefined
+          if (goal && goal.phase === 'active') {
+            const live = await readGoal(sessionId)
+            if (live && live.id === goal.id) goal = { ...goal, activation: live.activation }
+          }
+          return { ok: true, plan, goal, input: inputOf(sessionId) }
+        }
+
+        const leavePlan = (sessionId, planActive) =>
+          planActive ? runCommand(sessionId, '/plan off') : Promise.resolve({ ok: true })
+
+        const pauseGoal = (sessionId, goal) =>
+          isArmed(goal) ? runCommand(sessionId, '/goal pause') : Promise.resolve({ ok: true })
+
+        /** Create the goal through the goal Remote when it exposes `create`, else through `/goal`. */
+        const createGoal = async (sessionId, objective) => {
+          const goals = ctx.remote.goals
+          if (goals && typeof goals.create === 'function') {
+            try {
+              const response = await goals.create(sessionId, { objective })
+              const failure = remoteFailure(response, t('createFailed'))
+              return failure === null ? { ok: true } : { ok: false, reason: failure }
+            } catch (error) {
+              return { ok: false, reason: reasonOf(error, t('createFailed')) }
+            }
+          }
+          if (collidesWithGoalGrammar(objective)) return { ok: false, reason: t('goalReserved') }
+          return runCommand(sessionId, `/goal ${objective}`)
+        }
+
+        /** Enter goal mode: resume an unfinished goal, or create one from the draft, or ask for an objective. */
+        const enterGoal = async (sessionId, state) => {
+          const goal = state.goal
+          if (goal && goal.phase !== 'complete') {
+            if (isArmed(goal)) return { ok: true, text: t('modeGoal') }
+            const resumed = await runCommand(sessionId, '/goal resume')
+            return resumed.ok ? { ok: true, text: t('modeGoal') } : resumed
+          }
+          const draft = state.input && typeof state.input.state.draft === 'string' ? state.input.state.draft.trim() : ''
+          if (draft.length === 0) {
+            if (!writeDraft(state.input, '/goal ')) return { ok: false, reason: t('goalNeedsDraft') }
+            focusComposer()
+            return { ok: true, text: t('goalPrompt') }
+          }
+          const created = await createGoal(sessionId, draft)
+          if (!created.ok) return created
+          writeDraft(state.input, '')
+          return { ok: true, text: t('modeGoal') }
+        }
+
+        /** One press: read the current mode, then move one step around the cycle. */
+        const cycle = async sessionId => {
+          if (inFlight.has(sessionId)) {
+            toasts.push(t('busy'), 'info')
+            return
+          }
+          inFlight.add(sessionId)
+          try {
+            const state = await readState(sessionId)
+            if (!state.ok) {
+              toasts.push(state.reason, 'error')
+              return
+            }
+            const target = nextMode(modeOf(state.plan, state.goal))
+            let outcome
+            if (target === 'plan') {
+              // A goal whose activation read failed may still be armed; plan mode keeps one mode at a time.
+              const paused = await pauseGoal(sessionId, state.goal)
+              const entered = paused.ok ? await runCommand(sessionId, '/plan') : paused
+              outcome = entered.ok ? { text: t('modePlan') } : { text: entered.reason, tone: 'error' }
+            } else if (target === 'goal') {
+              const left = await leavePlan(sessionId, state.plan)
+              const entered = left.ok ? await enterGoal(sessionId, state) : left
+              outcome = entered.ok ? { text: entered.text } : { text: entered.reason, tone: 'error' }
+            } else {
+              const left = await leavePlan(sessionId, state.plan)
+              const paused = left.ok ? await pauseGoal(sessionId, state.goal) : left
+              outcome = paused.ok ? { text: t('modeAction') } : { text: paused.reason, tone: 'error' }
+            }
+            toasts.push(outcome.text, outcome.tone)
+          } finally {
+            inFlight.delete(sessionId)
+          }
+        }
+
+        const resolve = context => {
+          const session = mainSession()
+          if (ownedElsewhere(context, session === undefined ? undefined : session.id)) return { status: 'pass' }
+          if (session === undefined) return { status: 'blocked', reason: t('noSession') }
+          return { status: 'handled', run: () => void cycle(session.id) }
+        }
+
+        ctx.effect(() => {
+          try {
+            return ctx.shortcuts.register({
+              id: commandId,
+              label: () => t('command'),
+              aliases: ['mode', 'plan', 'goal', 'action', 'cycle mode', '切换模式'],
+              defaults: { 'desktop:macos': SHIFT_TAB, 'desktop:windows': SHIFT_TAB },
+              regions: ['page', 'editable'],
+              modals: [],
+              resolve,
+            })
+          } catch (error) {
+            console.error('[mode-cycle] shortcut registration failed', error)
+            toasts.push(reasonOf(error, t('failed')), 'error')
+            return undefined
+          }
+        }, 'mode-cycle: shortcut')
+
+        const ModeToast = () => {
+          const [notice, setNotice] = React.useState(() => toasts.get())
+          React.useEffect(() => toasts.subscribe(() => setNotice(toasts.get())), [])
+          React.useEffect(() => {
+            if (notice === null) return undefined
+            const timer = setTimeout(() => toasts.clear(), TOAST_MS)
+            return () => clearTimeout(timer)
+          }, [notice])
+          if (notice === null) return null
+          return React.createElement(
+            'div',
+            { key: notice.seq, role: 'status', style: toastStyle(notice.tone) },
+            notice.text,
+          )
+        }
+
+        ctx.effect(
+          () =>
+            ctx.slots.inject('shell.overlay', () =>
+              ctx.slots.register({ name: 'shell.overlay', id: overlayId, order: 200 }, ModeToast),
+            ),
+          'mode-cycle: toast',
+        )
+      },
+    }
+  },
+})

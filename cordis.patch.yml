@@ -1,0 +1,3 @@
+- insert:
+    - id: mode-cycle
+      name: '@konata9/dsh-mode-cycle'

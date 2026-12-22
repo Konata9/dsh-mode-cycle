@@ -1,1 +1,180 @@
-# dsh-mode-cycle
+# @konata9/dsh-mode-cycle
+
+Press **Shift+Tab** to cycle the DeepSeek Harness session on screen between **action**, **plan**
+and **goal**, like the mode switch in Cursor or OpenCode. The modes themselves are DSH's own:
+plan mode is `/plan` and a goal is `/goal`. This plugin only walks one step around them with a
+single key.
+
+[中文](README.zh.md) · MIT · DSH `0.3.x`
+
+## Features
+
+The plugin registers one command, **Cycle action / plan / goal mode** (`⇧Tab` by default).
+Each press moves one step:
+
+| Current mode | After `⇧Tab` | What runs                                      |
+| ------------ | ------------ | ---------------------------------------------- |
+| action       | plan         | `/plan`                                        |
+| plan         | goal         | `/plan off`, then "Entering goal" below        |
+| goal         | action       | `/goal pause` (the goal and its progress stay) |
+
+The current mode comes from DSH's own state, not from a record this plugin keeps:
+
+- Plan mode in effect (including a `/plan` selection that has not landed yet) → **plan**.
+- Otherwise a goal exists and is continuing on its own (active and armed) → **goal**.
+- Otherwise → **action**.
+
+DSH's plan badge above the composer and its goal bar keep showing the state; a short notice
+("Mode: plan") appears at the bottom of the window on every switch.
+
+### Entering goal
+
+- An unfinished goal exists (active / paused / blocked): `/goal resume` restarts its automatic rounds.
+- No goal, or the previous one is complete:
+  - The composer has a draft: the draft becomes the new goal, and the draft is cleared on success.
+  - The draft is empty: `/goal ` is written into the composer and focused; type the objective and
+    press Enter (this step does not count as a switch).
+
+A created goal starts continuing immediately, which is how DSH goals work; no extra Enter is
+needed after `⇧Tab`.
+
+## Shortcut
+
+| Action                     | macOS  | Windows     | Linux / Web        |
+| -------------------------- | ------ | ----------- | ------------------ |
+| Cycle action / plan / goal | `⇧Tab` | `Shift+Tab` | unbound by default |
+
+DSH's shortcut framework accepts a Shift-only default only on Desktop for macOS and Windows;
+Linux Desktop and every Web profile reject it. The command still exists there, just without a
+default key, and can be bound to any combination DSH allows.
+
+## When it does not fire
+
+`⇧Tab` keeps DSH's own behaviour (leave the menu, move focus backwards) and switches nothing when:
+
+- A dialog is open (Settings, the shortcut editor, and so on).
+- The terminal has focus.
+- An input has focus that is not the main composer (rename box, sidebar search, a side conversation
+  in the right sidebar).
+- The composer's slash, completion or mention menu is open, or a command line is being adjudicated.
+- The session has a pending approval, plan review or question.
+- No session is selected (a notice says "Select a session first").
+
+A press during a switch is ignored with a "Switching mode…" notice.
+
+## Install
+
+From npm:
+
+```sh
+dsh plugin --profile desktop add @konata9/dsh-mode-cycle
+```
+
+From GitHub (no build scripts, no build approval needed):
+
+```sh
+dsh plugin --profile desktop add github:Konata9/dsh-mode-cycle
+```
+
+After a release tag, pin it with `#v0.1.0`.
+
+Or from a local directory:
+
+```sh
+dsh plugin --profile desktop add /path/to/dsh-mode-cycle
+```
+
+You can also paste the package name, Git URL or local directory into **Plugins → Add plugin** in Desktop.
+
+## Rebinding
+
+Open **Settings → General → Edit shortcuts** (or `⌘/Ctrl+/`), find
+**Cycle action / plan / goal mode**, and record a new combination.
+
+## Limits
+
+- A goal is not a DSH "mode" but a persisted objective with automatic continuation. Goal mode means
+  a goal exists and continuation is armed; leaving it runs `/goal pause` rather than clearing, so
+  the objective and its round progress stay.
+- Entering goal from plan fails when the round budget is exhausted: `/goal resume` is refused, the
+  plugin shows the reason and leaves everything as it was.
+- Whether a goal is continuing is process-local and absent from the session projection, so the
+  plugin reads it from the Host on every press. A session that is not open yet (a blank session)
+  cannot answer, and an unknown state counts as "not continuing".
+- A draft that is exactly `clear`, `pause` or `resume`, or starts with `edit `, would be read by
+  `/goal` as a control verb. When the Host exposes no create endpoint, the plugin refuses such a
+  draft and asks you to rephrase it.
+- The plugin uses DSH client services (`ctx.shortcuts`, `ctx.sessions`, `ctx.uiSession`,
+  `ctx.remote.commands`, `ctx.remote.goals`, `ctx.locale`, `ctx.slots`) and the `shell.overlay`
+  slot, and reads the `data-composer-input`, `data-trigger-menu` / `role="listbox"` and
+  `data-sidebar-right-session` markers. All of them are internal APIs. `engines.dsh` is pinned to
+  `^0.3.0-rc.4`; if a DSH update changes these APIs or markers, the plugin needs the same change.
+- The plugin adds no permanent UI: the mode is shown by DSH's plan badge and goal bar.
+
+## Compatibility
+
+Built for DeepSeek Harness `0.3.x`. The API and DOM-marker usage was checked against the
+DeepSeek Harness Desktop `0.3.0-rc.4` sources; the tests use stubs and do not drive a real
+desktop window.
+
+## Development
+
+Plain JavaScript, no build step.
+
+```sh
+node --test          # unit tests
+npm run lint         # ESLint (flat config)
+npm run format:check # Prettier check
+npm run format       # rewrite with Prettier
+npm run check        # lint + format check + tests
+npm run setup        # install the Husky hook (once, after npm install)
+```
+
+Prettier (`.prettierrc.json`) owns formatting and ESLint (`eslint.config.js`, with
+`eslint-config-prettier`) owns correctness rules; `.editorconfig` keeps editors consistent.
+
+The package ships no install scripts, so installing the plugin runs no project scripts and needs
+no build approval. Run `npm run setup` once after `npm install` to install the Husky hook;
+`.husky/pre-commit` runs `lint-staged` on the staged files only. GitHub Actions
+(`.github/workflows/ci.yml`) runs `npm run check` on pushes to `main` and on every pull request
+with Node 20 and 22.
+
+### Releasing
+
+Publishing runs in GitHub Actions through npm trusted publishing (OIDC); no npm token is stored in
+the repository. Trusted publishing can only be configured for a package that already exists on
+npm, so publish the first version from a local terminal logged in to npm (enter the 2FA code when
+asked):
+
+```sh
+npm publish --access public
+```
+
+Then open the published package on npmjs.com and go to
+**Settings → Trusted Publishing → Add GitHub Actions** with:
+
+- Organization or user: `Konata9`
+- Repository: `dsh-mode-cycle`
+- Workflow filename: `publish.yml`
+- Environment name: leave empty
+- Allowed actions: tick **npm publish**
+
+Publish the next version within two days of saving; an unused trusted publisher expires. Delete
+and add it again if that happens.
+
+To release, bump `version` in `package.json`, run `npm run check`, commit and push `main`, then
+push the matching tag:
+
+```sh
+git tag v0.1.1
+git push origin v0.1.1
+```
+
+A `v*` tag triggers `.github/workflows/publish.yml`: it checks that the tag is exactly `v` plus
+the `package.json` version, runs the full check, and publishes with npm provenance. It authenticates
+with GitHub's OIDC token (`id-token: write`), so it needs npm CLI 11.5.1 or newer and no repository
+secret.
+
+## License
+
+MIT © Konata9
