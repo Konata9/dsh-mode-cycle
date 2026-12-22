@@ -28,6 +28,7 @@ window.__ModuleLoader__.load({
         noSession: 'Select a session first',
         planUnavailable: 'Plan mode is not available in this session',
         modeAction: 'Mode: action',
+        modeActionCleared: 'Mode: action (placeholder goal cleared)',
         modePlan: 'Mode: plan',
         modeGoal: 'Mode: goal',
         goalPrompt: 'Type the goal, then press Enter',
@@ -42,6 +43,7 @@ window.__ModuleLoader__.load({
         noSession: '请先选择一个会话',
         planUnavailable: '当前会话不支持计划模式',
         modeAction: '模式：行动',
+        modeActionCleared: '模式：行动（已清除空目标）',
         modePlan: '模式：计划',
         modeGoal: '模式：目标',
         goalPrompt: '请输入目标后回车',
@@ -106,6 +108,13 @@ window.__ModuleLoader__.load({
       const trimmed = text.trim()
       const control = trimmed.toLowerCase()
       return control === 'clear' || control === 'pause' || control === 'resume' || /^edit\s/iu.test(trimmed)
+    }
+
+    /** Whether text is a real objective: not blank, and not a bare slash-command token such as `/goal`. */
+    function isObjective(text) {
+      if (typeof text !== 'string') return false
+      const trimmed = text.trim()
+      return trimmed.length > 0 && !/^\/\S+$/u.test(trimmed)
     }
 
     /** Whether a goal is running unattended right now. */
@@ -263,8 +272,18 @@ window.__ModuleLoader__.load({
         const leavePlan = (sessionId, planActive) =>
           planActive ? runCommand(sessionId, '/plan off') : Promise.resolve({ ok: true })
 
-        const pauseGoal = (sessionId, goal) =>
-          isArmed(goal) ? runCommand(sessionId, '/goal pause') : Promise.resolve({ ok: true })
+        /**
+         * Leave goal mode: pause a goal that carries an objective, clear one that does not.
+         * @param sessionId - session whose goal is being left.
+         * @param goal - current goal snapshot, if any.
+         * @returns the command outcome, with `cleared` when a placeholder goal was removed.
+         */
+        const leaveGoal = async (sessionId, goal) => {
+          if (!isArmed(goal)) return { ok: true, cleared: false }
+          if (isObjective(goal.objective)) return { ...(await runCommand(sessionId, '/goal pause')), cleared: false }
+          const cleared = await runCommand(sessionId, '/goal clear')
+          return { ...cleared, cleared: cleared.ok }
+        }
 
         /** Create the goal through the goal Remote when it exposes `create`, else through `/goal`. */
         const createGoal = async (sessionId, objective) => {
@@ -291,8 +310,11 @@ window.__ModuleLoader__.load({
             return resumed.ok ? { ok: true, text: t('modeGoal') } : resumed
           }
           const draft = state.input && typeof state.input.state.draft === 'string' ? state.input.state.draft.trim() : ''
-          if (draft.length === 0) {
-            if (!writeDraft(state.input, '/goal ')) return { ok: false, reason: t('goalNeedsDraft') }
+          if (!isObjective(draft)) {
+            // An empty draft gets the `/goal ` prompt; a draft that is already a bare command token is left as it is.
+            if (draft.length === 0 && !writeDraft(state.input, '/goal ')) {
+              return { ok: false, reason: t('goalNeedsDraft') }
+            }
             focusComposer()
             return { ok: true, text: t('goalPrompt') }
           }
@@ -319,8 +341,8 @@ window.__ModuleLoader__.load({
             let outcome
             if (target === 'plan') {
               // A goal whose activation read failed may still be armed; plan mode keeps one mode at a time.
-              const paused = await pauseGoal(sessionId, state.goal)
-              const entered = paused.ok ? await runCommand(sessionId, '/plan') : paused
+              const left = await leaveGoal(sessionId, state.goal)
+              const entered = left.ok ? await runCommand(sessionId, '/plan') : left
               outcome = entered.ok ? { text: t('modePlan') } : { text: entered.reason, tone: 'error' }
             } else if (target === 'goal') {
               const left = await leavePlan(sessionId, state.plan)
@@ -328,8 +350,9 @@ window.__ModuleLoader__.load({
               outcome = entered.ok ? { text: entered.text } : { text: entered.reason, tone: 'error' }
             } else {
               const left = await leavePlan(sessionId, state.plan)
-              const paused = left.ok ? await pauseGoal(sessionId, state.goal) : left
-              outcome = paused.ok ? { text: t('modeAction') } : { text: paused.reason, tone: 'error' }
+              const gone = left.ok ? await leaveGoal(sessionId, state.goal) : left
+              if (!gone.ok) outcome = { text: gone.reason, tone: 'error' }
+              else outcome = { text: gone.cleared ? t('modeActionCleared') : t('modeAction') }
             }
             toasts.push(outcome.text, outcome.tone)
           } finally {

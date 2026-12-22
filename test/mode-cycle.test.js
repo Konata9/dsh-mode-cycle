@@ -320,6 +320,40 @@ test('plan -> goal with an empty draft fills /goal and focuses the composer', as
   assert.equal(harness.toast(), 'goalPrompt')
 })
 
+test('a draft that is only a slash-command token is never turned into a goal', async () => {
+  for (const draft of ['/goal ', '/goal', '  /goal  ', '/目标', '/plan']) {
+    const harness = createHarness({
+      plan: { active: true, pending: false },
+      draft,
+      create: () => ({ ok: true, value: { ref: { id: 'g2', revision: 1 } } }),
+    })
+    await harness.press()
+    assert.deepEqual(harness.commands, ['/plan off'], draft)
+    assert.deepEqual(harness.goalCreates, [], draft)
+    assert.deepEqual(harness.draftWrites, [], draft)
+    assert.equal(harness.toast(), 'goalPrompt', draft)
+  }
+})
+
+test('leaving a goal without an objective clears it instead of pausing', async () => {
+  const harness = createHarness({
+    goal: { goal: { id: 'g1', revision: 1, objective: '/goal', phase: 'active', maxGoalRounds: 256 } },
+    goalView: { id: 'g1', revision: 1, phase: 'active', activation: 'armed' },
+  })
+  await harness.press()
+  assert.deepEqual(harness.commands, ['/goal clear'])
+  assert.equal(harness.toast(), 'modeActionCleared')
+})
+
+test('an unarmed goal without an objective runs no goal command', async () => {
+  const harness = createHarness({
+    goal: { goal: { id: 'g1', revision: 1, objective: '/goal', phase: 'paused', maxGoalRounds: 256 } },
+  })
+  await harness.press()
+  assert.deepEqual(harness.commands, ['/plan'])
+  assert.equal(harness.toast(), 'modePlan')
+})
+
 test('a pending /plan selection already counts as plan mode', async () => {
   const harness = createHarness({ plan: { active: false, pending: true } })
   await harness.press()

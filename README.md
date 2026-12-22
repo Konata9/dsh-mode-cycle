@@ -12,11 +12,11 @@ single key.
 The plugin registers one command, **Cycle action / plan / goal mode** (`⇧Tab` by default).
 Each press moves one step:
 
-| Current mode | After `⇧Tab` | What runs                                      |
-| ------------ | ------------ | ---------------------------------------------- |
-| action       | plan         | `/plan`                                        |
-| plan         | goal         | `/plan off`, then "Entering goal" below        |
-| goal         | action       | `/goal pause` (the goal and its progress stay) |
+| Current mode | After `⇧Tab` | What runs                                                                                                    |
+| ------------ | ------------ | ------------------------------------------------------------------------------------------------------------ |
+| action       | plan         | `/plan`                                                                                                      |
+| plan         | goal         | `/plan off`, then "Entering goal" below                                                                      |
+| goal         | action       | with an objective: `/goal pause` (the goal and its progress stay); without one: `/goal clear` (straight out) |
 
 The current mode comes from DSH's own state, not from a record this plugin keeps:
 
@@ -34,6 +34,9 @@ DSH's plan badge above the composer and its goal bar keep showing the state; a s
   - The composer has a draft: the draft becomes the new goal, and the draft is cleared on success.
   - The draft is empty: `/goal ` is written into the composer and focused; type the objective and
     press Enter (this step does not count as a switch).
+
+A draft that is only a slash-command token (such as the `/goal` the plugin wrote itself) is not an
+objective and is never created as a goal.
 
 A created goal starts continuing immediately, which is how DSH goals work; no extra Enter is
 needed after `⇧Tab`.
@@ -94,8 +97,9 @@ Open **Settings → General → Edit shortcuts** (or `⌘/Ctrl+/`), find
 ## Limits
 
 - A goal is not a DSH "mode" but a persisted objective with automatic continuation. Goal mode means
-  a goal exists and continuation is armed; leaving it runs `/goal pause` rather than clearing, so
-  the objective and its round progress stay.
+  a goal exists and continuation is armed. Leaving it runs `/goal pause` when the goal carries an
+  objective, so the objective and its round progress stay; a goal without one (blank, or only a
+  slash-command token) is cleared with `/goal clear` instead, because pausing it means nothing.
 - Entering goal from plan fails when the round budget is exhausted: `/goal resume` is refused, the
   plugin shows the reason and leaves everything as it was.
 - Whether a goal is continuing is process-local and absent from the session projection, so the
