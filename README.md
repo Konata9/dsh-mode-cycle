@@ -27,9 +27,11 @@ The current mode comes from DSH's own state, not from a record this plugin keeps
   objective to be entered / confirmed → **goal**.
 - Otherwise → **action**.
 
-DSH's plan badge above the composer and its goal bar keep showing the state; while ask mode is
-active a clickable **Ask** chip appears in the composer toolbar (click it to leave). A short notice
-("Mode: plan") appears at the bottom of the window on every switch.
+DSH's plan badge above the composer and its goal bar keep showing the state. While ask mode is
+active, a clickable **Ask** chip appears in the composer toolbar; while goal mode is active (an
+armed goal or a pending objective prompt), a clickable **Goal** chip appears there too. Click a
+chip to leave that mode. A short notice ("Mode: plan") appears at the bottom of the window on
+every switch.
 
 ### Ask mode (read-only)
 
@@ -53,28 +55,28 @@ active a clickable **Ask** chip appears in the composer toolbar (click it to lea
 
 - An unfinished goal exists (active / paused / blocked): `/goal resume` restarts its automatic rounds.
 - No goal, or the previous one is complete:
-  - The draft is empty: `/goal ` is written into the composer and focused; type the objective and
-    press Enter (this step does not count as a switch).
-  - The composer has a draft: **nothing is created or run yet**. The draft stays in the composer, and
-    a notice says a Shift+Tab press will ask whether to run it as the goal. Pressing `⇧Tab` to leave
-    goal then shows a confirmation card, "Use this draft as the goal and start running it?":
+  - The composer is left empty and focused; type the objective and press Enter. The goal is created
+    directly — no `/goal ` prefix is inserted (this entry prompt itself does not count as a switch).
+  - The composer already has a draft: **nothing is created or run yet**. The draft stays in the
+    composer and a notice says Enter creates it as the goal or Shift+Tab leaves. Pressing `⇧Tab`
+    instead shows a confirmation card, "Use this draft as the goal and start running it?":
     - **Create and run**: creates the goal from that text, clears the composer, and its automatic
       rounds start at once.
     - **Cancel and clear** / `Esc` / one more `⇧Tab`: clears the composer, leaves goal, and is in
       action.
 
-A draft that is only a slash-command token (such as the `/goal` the plugin wrote itself) is not an
-objective and is never created as a goal.
+A draft that is only a slash-command token (such as a bare `/goal`) is not an objective and is
+never created as a goal.
 A draft starting with `/goal ` or `/目标 ` uses only the text after it as the objective; a control
 command such as `/goal clear` is never created as a goal. If a goal already exists but its objective
 is blank or only a placeholder such as `/goal`, entering goal clears it with `/goal clear` first and
 then asks for an objective, instead of resuming it with `/goal resume`.
 
-An empty `/goal ` prompt returns straight to **action** on the next `⇧Tab` and is cleared without a
+An empty objective prompt returns straight to **action** on the next `⇧Tab` and is cleared without a
 confirmation card. Switching sessions closes an open confirmation card without running anything or
 clearing the draft; pressing `⇧Tab` in that session again brings the card back.
 
-Once a goal is confirmed it starts continuing immediately, which is how DSH goals work.
+Once a goal is created or confirmed it starts continuing immediately, which is how DSH goals work.
 
 ## Shortcut
 
@@ -98,7 +100,7 @@ default key, and can be bound to any combination DSH allows.
 - The session has a pending approval, plan review or question.
 - No session is selected (a notice says "Select a session first").
 
-A claimed slash command in the composer (such as the `/goal ` the plugin writes) does not take
+A claimed slash command in the composer (such as a manually typed `/goal ...`) does not take
 `⇧Tab` away, so the key still leaves the objective prompt.
 
 A press during a switch is ignored with a "Switching mode…" notice.
@@ -143,8 +145,10 @@ Open **Settings → General → Edit shortcuts** (or `⌘/Ctrl+/`), find
 - Whether a goal is continuing is process-local and absent from the session projection, so the
   plugin reads it from the Host on every press. A session that is not open yet (a blank session)
   cannot answer, and an unknown state counts as "not continuing".
-- The "waiting for an objective" marker lives in the plugin's memory per session; after a page
-  reload it is recognized from a bare `/goal` draft left in the composer.
+- The "waiting for an objective" marker is kept per session in browser localStorage
+  (`dsh.mode-cycle.goal-prompts.v1`) so it survives a page reload; when storage is unavailable it is
+  in-memory only. A legacy bare `/goal` draft left in the composer is still recognized after a
+  reload.
 - A draft that is exactly `clear`, `pause` or `resume`, or starts with `edit `, would be read by
   `/goal` as a control verb. When the Host exposes no create endpoint, the plugin refuses such a
   draft and asks you to rephrase it.
@@ -156,12 +160,14 @@ Open **Settings → General → Edit shortcuts** (or `⌘/Ctrl+/`), find
 - A direct `/ask` tries to leave plan mode and pause an armed goal (when those services exist) and
   skips the step when they are absent.
 - The plugin uses DSH client services (`ctx.shortcuts`, `ctx.sessions`, `ctx.uiSession`,
-  `ctx.remote.commands`, `ctx.remote.goals`, `ctx.locale`, `ctx.slots`) and the `shell.overlay`
-  slot, and reads the `data-composer-input`, `data-trigger-menu` / `role="listbox"` and
-  `data-sidebar-right-session` markers. All of them are internal APIs. `engines.dsh` is pinned to
-  `^0.3.0-rc.4`; if a DSH update changes these APIs or markers, the plugin needs the same change.
-- The only permanent UI this plugin adds is the Ask chip; plan and goal indicators stay DSH's own
-  badges and goal bar.
+  `ctx.remote.commands`, `ctx.remote.goals`, `ctx.remote.$on`, `ctx.on`, `ctx.locale`, `ctx.slots`)
+  and the `shell.overlay` slot, and reads the `data-composer-input`, `data-composer-card`,
+  Send button `aria-label`, `data-trigger-menu` / `role="listbox"` and `data-sidebar-right-session`
+  markers. Creating a goal from plain composer text relies on DSH's Enter submit gesture; all of
+  these are internal APIs. `engines.dsh` is pinned to `^0.3.0-rc.4`; if a DSH update changes these
+  APIs or markers, the plugin needs the same change.
+- The only permanent UI this plugin adds is the Ask and Goal chips; the plan badge and goal bar
+  stay DSH's own.
 
 ## Compatibility
 

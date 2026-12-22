@@ -22,8 +22,11 @@ window.__ModuleLoader__.load({
     const SIDE_CONVERSATION = '[data-sidebar-right-session]'
     const OPEN_MENU = '[data-trigger-menu], [role="listbox"]'
     const OPEN_MODAL = '[role="dialog"][aria-modal="true"], [data-menu-popup], [role="menu"]'
+    const COMPOSER_CARD = '[data-composer-card]'
     /** The goal command token at the start of a composer draft, in either supported spelling. */
     const GOAL_COMMAND = /^\/(?:goal|目标)(?=\s|$)/iu
+    /** Per-session ids waiting for a goal objective; kept across page reloads. */
+    const GOAL_PROMPT_STORAGE = 'dsh.mode-cycle.goal-prompts.v1'
 
     const dictionaries = {
       en: {
@@ -38,14 +41,17 @@ window.__ModuleLoader__.load({
         askChip: 'Ask',
         askChipTitle: 'Ask mode: read-only Q&A. Click to leave.',
         askChipAria: 'Leave Ask mode',
+        goalChip: 'Goal',
+        goalChipTitle: 'Goal mode: working toward the goal. Click to leave.',
+        goalChipAria: 'Leave Goal mode',
         goalPrompt: 'Type the goal, then press Enter',
-        goalNeedsDraft: 'Type a goal in the composer first',
         goalReserved: 'The draft starts with a /goal keyword; rephrase it and try again',
+        goalAttachments: 'Remove attachments to create a goal from the composer, or use /goal <objective>',
         busy: 'Switching mode…',
         failed: 'Mode switch failed',
         createFailed: 'Could not create the goal',
         clearFailed: 'Could not clear the composer',
-        goalReady: 'Draft kept. Press Shift+Tab to confirm or cancel the goal',
+        goalReady: 'Press Enter to create the goal, or Shift+Tab to leave',
         confirmTitle: 'Use this draft as the goal and start running it?',
         confirmCreate: 'Create and run',
         confirmCancel: 'Cancel and clear',
@@ -63,14 +69,17 @@ window.__ModuleLoader__.load({
         askChip: '问答',
         askChipTitle: '问答模式：只读问答。点击退出。',
         askChipAria: '退出问答模式',
+        goalChip: '目标',
+        goalChipTitle: '目标模式：正在执行目标。点击退出。',
+        goalChipAria: '退出目标模式',
         goalPrompt: '请输入目标后回车',
-        goalNeedsDraft: '请先在输入框里输入目标',
         goalReserved: '草稿以 /goal 关键字开头，请换个说法再试',
+        goalAttachments: '从输入框创建目标需要移除附件，或改用 /goal <目标>',
         busy: '正在切换模式…',
         failed: '模式切换失败',
         createFailed: '创建目标失败',
         clearFailed: '无法清空输入框',
-        goalReady: '已保留输入框内容；再按 Shift+Tab 时确认是否作为目标执行',
+        goalReady: '按回车创建目标，或按 Shift+Tab 离开',
         confirmTitle: '把输入框里的内容作为目标并开始执行？',
         confirmCreate: '创建并执行',
         confirmCancel: '取消并清空',
@@ -116,6 +125,48 @@ window.__ModuleLoader__.load({
         },
         clear: store.clear,
         subscribe: store.subscribe,
+      }
+    }
+
+    /** Observable per-session goal-objective prompt flags, persisted across page reloads. */
+    function createGoalPromptStore() {
+      let ids = new Set()
+      try {
+        const parsed = JSON.parse(localStorage.getItem(GOAL_PROMPT_STORAGE) ?? '[]')
+        if (Array.isArray(parsed)) ids = new Set(parsed.filter(id => typeof id === 'string'))
+      } catch {
+        // Unavailable or malformed storage falls back to the in-memory set.
+      }
+      const listeners = new Set()
+      const persist = () => {
+        try {
+          localStorage.setItem(GOAL_PROMPT_STORAGE, JSON.stringify([...ids]))
+        } catch {
+          // Storage may be unavailable; the in-memory prompt still works.
+        }
+      }
+      const notify = () => {
+        for (const listener of [...listeners]) listener()
+      }
+      return {
+        has: id => ids.has(id),
+        add(id) {
+          if (ids.has(id)) return
+          ids.add(id)
+          persist()
+          notify()
+        },
+        delete(id) {
+          if (!ids.delete(id)) return
+          persist()
+          notify()
+        },
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => {
+            listeners.delete(listener)
+          }
+        },
       }
     }
 
@@ -267,22 +318,122 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** The Ask status chip in the composer toolbar, matching the native plan chip. */
-    function askChipStyle() {
+    /**
+     * Inline copies of the installed DSH primitive icon artwork (a plugin cannot import the
+     * primitives package). The question outline marks Ask; the goal outline marks Goal; the close
+     * circle is the hover/focus glyph the native Plan chip uses to mean "click to leave".
+     */
+    const chipGlyphPaths = {
+      question: [
+        'M8 14.5C11.5899 14.5 14.5 11.5899 14.5 8C14.5 4.41015 11.5899 1.5 8 1.5C4.41015 1.5 1.5 4.41015 1.5 8C1.5 11.5899 4.41015 14.5 8 14.5Z',
+        'M5.75 6.69646C5.75 6.29865 5.88196 5.90976 6.12919 5.57899C6.37643 5.24821 6.72783 4.99041 7.13896 4.83817C7.5501 4.68593 8.0025 4.6461 8.43895 4.72371C8.87541 4.80132 9.27632 4.99289 9.59099 5.27419C9.90566 5.55549 10.12 5.91388 10.2068 6.30406C10.2936 6.69423 10.249 7.09866 10.0787 7.4662C9.90843 7.83373 9.62004 8.14787 9.25003 8.36889C9.19476 8.4019 9.13803 8.43262 9.08004 8.46099C8.52566 8.73217 8 9.20817 8 9.82532',
+        'M8 10.7416V11.7416',
+      ],
+      goal: [
+        'M14.5001 8C14.5 9.28552 14.1188 10.5422 13.4045 11.611C12.6903 12.6799 11.6752 13.5129 10.4875 14.0049C9.29982 14.4968 7.99295 14.6255 6.73212 14.3747C5.4713 14.124 4.31314 13.505 3.4041 12.596C2.49514 11.687 1.87614 10.5288 1.62537 9.26798C1.37459 8.00716 1.50331 6.70028 1.99525 5.51261C2.48719 4.32494 3.32025 3.30981 4.3891 2.59557C5.45795 1.88134 6.71458 1.50008 8.0001 1.5',
+        'M11.5 8C11.5001 8.69227 11.2948 9.36901 10.9102 9.94463C10.5257 10.5202 9.97901 10.9689 9.33944 11.2338C8.69986 11.4987 7.99609 11.5681 7.31712 11.433C6.63816 11.2979 6.01449 10.9645 5.52501 10.475C5.03548 9.98552 4.70209 9.36185 4.56702 8.68289C4.43195 8.00392 4.50127 7.30015 4.76619 6.66057C5.03112 6.021 5.47976 5.47436 6.05538 5.08978C6.631 4.70519 7.30774 4.49995 8.00001 4.5',
+        'M8.00024 7.99976L11.2 4.80005',
+        'M12.4719 5.62245C12.4246 5.66972 12.3569 5.69025 12.2913 5.67715L10.7814 5.37555C10.7022 5.35972 10.6402 5.29781 10.6244 5.2186L10.3228 3.70866C10.3097 3.6431 10.3302 3.57533 10.3775 3.52806L12.1826 1.723C12.2863 1.61929 12.4627 1.65879 12.5122 1.79684L12.9271 2.95225C12.9472 3.00847 12.9915 3.05272 13.0477 3.07291L14.2031 3.48774C14.3412 3.5373 14.3807 3.71368 14.277 3.81739L12.4719 5.62245Z',
+      ],
+    }
+    const chipCloseGlyphPath =
+      'M15 8A7 7 0 1 1 1 8A7 7 0 1 1 15 8ZM6.409 10.652L5.348 9.591L6.939 8L5.348 6.409L6.409 5.348L8 6.939L9.591 5.348L10.652 6.409L9.061 8L10.652 9.591L9.591 10.652L8 9.061Z'
+
+    /** One 14px line icon in the current text color. */
+    function chipGlyph(glyph) {
+      if (glyph === 'close') {
+        return React.createElement(
+          'svg',
+          { width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
+          React.createElement('path', {
+            fill: 'currentColor',
+            fillRule: 'evenodd',
+            clipRule: 'evenodd',
+            d: chipCloseGlyphPath,
+          }),
+        )
+      }
+      return React.createElement(
+        'svg',
+        {
+          width: 14,
+          height: 14,
+          viewBox: '0 0 16 16',
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1,
+          'aria-hidden': true,
+        },
+        ...chipGlyphPaths[glyph].map((d, index) =>
+          React.createElement('path', {
+            key: index,
+            d,
+            stroke: 'currentColor',
+            vectorEffect: 'non-scaling-stroke',
+          }),
+        ),
+      )
+    }
+
+    /** Semantic state token pairs, parallel to the Plan chip's business primary/tertiary pair. */
+    const modeChipTones = {
+      ask: {
+        background: 'var(--dsw-alias-state-success-tertiary)',
+        foreground: 'var(--dsw-alias-state-success-primary)',
+      },
+      goal: {
+        background: 'var(--dsw-alias-state-warn-tertiary)',
+        foreground: 'var(--dsw-alias-state-warn-primary)',
+      },
+    }
+
+    /** Mode chip geometry and interaction states copied from the native Plan mode chip. */
+    function modeChipStyle(tone, hovered, focused) {
+      const { background, foreground } = modeChipTones[tone]
       return {
         display: 'inline-flex',
         alignItems: 'center',
+        gap: '4px',
         height: '28px',
+        minWidth: '34px',
         padding: '0 8px',
         border: 'none',
         borderRadius: 'var(--dsw-radius-sm)',
-        background: 'var(--dsw-alias-state-business-tertiary)',
-        color: 'var(--dsw-alias-state-business-primary)',
+        background: hovered ? `color-mix(in srgb, ${background}, ${foreground} 6%)` : background,
+        color: foreground,
         fontSize: '13px',
         fontWeight: 500,
         lineHeight: '20px',
         cursor: 'pointer',
+        ...(focused
+          ? {
+              outline: `var(--dsw-focus-ring-width) solid var(--dsw-focus-ring-color, ${foreground})`,
+              outlineOffset: '2px',
+            }
+          : {}),
       }
+    }
+
+    /** Shared Ask/Goal chip: tinted background, leading icon, and a close glyph on hover or focus. */
+    function useModeChip(tone, glyph, label, title, ariaLabel, onClick) {
+      const [hovered, setHovered] = React.useState(false)
+      const [focused, setFocused] = React.useState(false)
+      return React.createElement(
+        'button',
+        {
+          type: 'button',
+          title,
+          'aria-label': ariaLabel,
+          style: modeChipStyle(tone, hovered, focused),
+          onClick,
+          onMouseEnter: () => setHovered(true),
+          onMouseLeave: () => setHovered(false),
+          onFocus: () => setFocused(true),
+          onBlur: () => setFocused(false),
+        },
+        chipGlyph(hovered || focused ? 'close' : glyph),
+        label,
+      )
     }
 
     return {
@@ -294,7 +445,7 @@ window.__ModuleLoader__.load({
         const confirmations = createSignalStore()
         const inFlight = new Set()
         /** Sessions whose goal mode is only the prompt for an objective; no goal exists yet. */
-        const goalPrompts = new Set()
+        const goalPrompts = createGoalPromptStore()
 
         ctx.effect(() => ctx.locale.register(namespace, dictionaries), 'mode-cycle: dictionaries')
 
@@ -440,6 +591,18 @@ window.__ModuleLoader__.load({
           return runCommand(sessionId, `/goal ${objective}`)
         }
 
+        /**
+         * A goal now exists: clear its composer draft if it still holds the submitted objective, drop the
+         * pending prompt and report goal mode. Text typed while the request was in flight is kept.
+         */
+        const finishGoal = (sessionId, input, submitted) => {
+          const current = inputOf(sessionId) ?? input
+          if (draftOf(current).trim() === submitted.trim()) writeDraft(current, '')
+          goalPrompts.delete(sessionId)
+          focusComposer()
+          toasts.push(t('modeGoal'), 'info')
+        }
+
         /** The user confirmed the objective on the card: create the goal, clear the draft, and leave the prompt. */
         const confirmGoal = async confirmation => {
           if (confirmations.get() !== confirmation) return
@@ -451,12 +614,25 @@ window.__ModuleLoader__.load({
               toasts.push(created.reason, 'error')
               return
             }
-            writeDraft(confirmation.input, '')
-            goalPrompts.delete(confirmation.sessionId)
-            focusComposer()
-            toasts.push(t('modeGoal'), 'info')
+            finishGoal(confirmation.sessionId, confirmation.input, confirmation.draft)
           } finally {
             inFlight.delete(confirmation.sessionId)
+          }
+        }
+
+        /** Create the goal from a plain objective submitted directly from the composer. */
+        const submitGoalDraft = async (sessionId, input, objective) => {
+          if (inFlight.has(sessionId)) return
+          inFlight.add(sessionId)
+          try {
+            const created = await createGoal(sessionId, objective)
+            if (!created.ok) {
+              toasts.push(created.reason, 'error')
+              return
+            }
+            finishGoal(sessionId, input, draftOf(input))
+          } finally {
+            inFlight.delete(sessionId)
           }
         }
 
@@ -491,10 +667,7 @@ window.__ModuleLoader__.load({
           const draft = draftOf(state.input).trim()
           const objective = objectiveOf(draft)
           if (isGoalPromptText(draft) || !isObjective(objective)) {
-            // An empty draft gets the `/goal ` prompt; a draft that is already a bare command token is left as it is.
-            if (draft.length === 0) {
-              if (!writeDraft(state.input, '/goal ')) return { ok: false, reason: t('goalNeedsDraft') }
-            }
+            // The composer stays empty: an objective is typed directly and Enter submits it.
             goalPrompts.add(sessionId)
             focusComposer()
             return { ok: true, text: t('goalPrompt') }
@@ -544,7 +717,7 @@ window.__ModuleLoader__.load({
           const objective = objectiveOf(draft)
           if (!isGoalPromptText(draft) && isObjective(objective)) {
             // The draft is a real objective: ask before anything runs; do not clear it yet.
-            confirmations.set({ sessionId, objective, input: state.input })
+            confirmations.set({ sessionId, objective, input: state.input, draft })
             return { ok: true, pending: true }
           }
           // Leaving the empty objective prompt must not leave a `/goal` line that could run Goal again.
@@ -571,7 +744,7 @@ window.__ModuleLoader__.load({
               toasts.push(state.reason, 'error')
               return
             }
-            if (state.goal !== undefined) goalPrompts.delete(sessionId)
+            if (state.goal !== undefined && state.goal.phase !== 'complete') goalPrompts.delete(sessionId)
             if (state.askActive) goalPrompts.delete(sessionId)
             const draft = draftOf(state.input)
             const promptPending = goalPrompts.has(sessionId) || (state.goal === undefined && isGoalPromptText(draft))
@@ -586,6 +759,71 @@ window.__ModuleLoader__.load({
           } finally {
             inFlight.delete(sessionId)
           }
+        }
+
+        /** The main composer's pending goal objective, ready for direct submission. */
+        const goalSubmission = () => {
+          const session = mainSession()
+          if (session === undefined) return undefined
+          const sessionId = session.id
+          if (!goalPrompts.has(sessionId)) return undefined
+          const binding = ctx.sessions.binding(sessionId)
+          if (binding === undefined) return undefined
+          if (effectivePlan(binding.session.projections.faceOf('plan').getSnapshot()) === true) return undefined
+          const askView = binding.session.projections.faceOf('ask').getSnapshot()
+          if (askView && askView.active === true) return undefined
+          const goalView = binding.session.projections.faceOf('goal').getSnapshot()
+          const goal = goalView && goalView.goal
+          if (goal && goal.phase !== 'complete') return undefined
+          if (ctx.uiSession.pendingInteractions.getSnapshot().get(sessionId) !== undefined) return undefined
+          const input = inputOf(sessionId)
+          if (!input || input.state.phase !== 'plain') return undefined
+          const draft = draftOf(input).trim()
+          if (draft.length === 0 || draft.startsWith('/') || !isObjective(objectiveOf(draft))) return undefined
+          const attachments = Array.isArray(input.state.attachmentIds) && input.state.attachmentIds.length > 0
+          return { sessionId, input, draft, attachments, busy: inFlight.has(sessionId) }
+        }
+
+        /** Take the submission over from the composer and create the goal from its plain objective. */
+        const claimGoalSubmission = (event, candidate) => {
+          event.preventDefault()
+          event.stopPropagation()
+          if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation()
+          if (candidate.busy) return
+          if (candidate.attachments) {
+            toasts.push(t('goalAttachments'), 'error')
+            return
+          }
+          void submitGoalDraft(candidate.sessionId, candidate.input, objectiveOf(candidate.draft))
+        }
+
+        const onGoalKeyDown = event => {
+          if (event.key !== 'Enter' || event.defaultPrevented || event.repeat) return
+          if (event.shiftKey || event.altKey || (event.ctrlKey && event.metaKey)) return
+          if (event.isComposing || event.keyCode === 229) return
+          if (typeof event.getModifierState === 'function' && event.getModifierState('AltGraph')) return
+          const target = event.target
+          if (!target || typeof target.closest !== 'function' || target.closest(SIDE_CONVERSATION)) return
+          if (!target.closest(COMPOSER_INPUT)) return
+          if (document.querySelector(OPEN_MENU) !== null || document.querySelector(OPEN_MODAL) !== null) return
+          const candidate = goalSubmission()
+          if (candidate === undefined) return
+          claimGoalSubmission(event, candidate)
+        }
+
+        const onGoalClick = event => {
+          const target = event.target
+          if (!target || typeof target.closest !== 'function' || target.closest(SIDE_CONVERSATION)) return
+          if (target.closest(COMPOSER_CARD) === null) return
+          const button = target.closest('button[aria-label]')
+          if (button === null) return
+          const conversationT = ctx.locale.bind('conversation')
+          const sendLabels = ['input.send', 'input.send.queue', 'input.send.steer'].map(key => conversationT(key))
+          if (!sendLabels.includes(button.getAttribute('aria-label'))) return
+          if (document.querySelector(OPEN_MENU) !== null || document.querySelector(OPEN_MODAL) !== null) return
+          const candidate = goalSubmission()
+          if (candidate === undefined) return
+          claimGoalSubmission(event, candidate)
         }
 
         const resolve = context => {
@@ -639,6 +877,16 @@ window.__ModuleLoader__.load({
           document.addEventListener('keydown', onKeyDown, true)
           return () => document.removeEventListener('keydown', onKeyDown, true)
         }, 'mode-cycle: confirmation keys')
+
+        ctx.effect(() => {
+          if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined
+          document.addEventListener('keydown', onGoalKeyDown, true)
+          document.addEventListener('click', onGoalClick, true)
+          return () => {
+            document.removeEventListener('keydown', onGoalKeyDown, true)
+            document.removeEventListener('click', onGoalClick, true)
+          }
+        }, 'mode-cycle: goal submission')
 
         const ModeOverlay = () => {
           const [notice, setNotice] = React.useState(() => toasts.get())
@@ -716,23 +964,14 @@ window.__ModuleLoader__.load({
         /** Composer toolbar chip: visible only while the ask projection reports Ask mode. */
         const AskChip = props => {
           const ask = props.useProjection('ask')
-          if (!ask || ask.active !== true) return null
           const leave = () => {
             void runCommand(props.sessionId, '/ask off').then(result => {
               toasts.push(result.ok ? t('modeAction') : result.reason, result.ok ? 'info' : 'error')
             })
           }
-          return React.createElement(
-            'button',
-            {
-              type: 'button',
-              title: t('askChipTitle'),
-              'aria-label': t('askChipAria'),
-              style: askChipStyle(),
-              onClick: leave,
-            },
-            t('askChip'),
-          )
+          const chip = useModeChip('ask', 'question', t('askChip'), t('askChipTitle'), t('askChipAria'), leave)
+          if (!ask || ask.active !== true) return null
+          return chip
         }
 
         ctx.effect(
@@ -741,6 +980,82 @@ window.__ModuleLoader__.load({
               ctx.slots.register({ name: 'conversation.input.left', id: 'konata9-mode-cycle.ask', order: 50 }, AskChip),
             ),
           'mode-cycle: ask chip',
+        )
+
+        /** Composer toolbar chip: visible while the session is in goal mode. */
+        const GoalChip = props => {
+          const planView = props.useProjection('plan')
+          const askView = props.useProjection('ask')
+          const goalView = props.useProjection('goal')
+          const goal = goalView && goalView.goal ? goalView.goal : undefined
+          const [promptPending, setPromptPending] = React.useState(() => goalPrompts.has(props.sessionId))
+          const [activation, setActivation] = React.useState(undefined)
+
+          React.useEffect(
+            () => goalPrompts.subscribe(() => setPromptPending(goalPrompts.has(props.sessionId))),
+            [props.sessionId],
+          )
+
+          React.useEffect(() => {
+            let alive = true
+            if (!goal || goal.phase !== 'active') {
+              setActivation(undefined)
+              return undefined
+            }
+            const refresh = () => {
+              void readGoal(props.sessionId).then(live => {
+                if (!alive) return
+                setActivation(
+                  live && live.id === goal.id && live.revision === goal.revision ? live.activation : undefined,
+                )
+              })
+            }
+            refresh()
+            let offActivation
+            let offReset
+            try {
+              offActivation =
+                typeof ctx.remote.$on === 'function'
+                  ? ctx.remote.$on('goal/activation-changed', event => {
+                      if (event.sessionId === props.sessionId) refresh()
+                    })
+                  : undefined
+              offReset = typeof ctx.on === 'function' ? ctx.on('connection/reset', refresh) : undefined
+            } catch (error) {
+              console.warn('[mode-cycle] goal activation subscription failed:', error)
+            }
+            return () => {
+              alive = false
+              if (typeof offActivation === 'function') offActivation()
+              if (typeof offReset === 'function') offReset()
+            }
+          }, [props.sessionId, goal && goal.id, goal && goal.revision, goal && goal.phase])
+
+          const planActive = effectivePlan(planView) === true
+          const askActive = Boolean(askView && askView.active === true)
+          const goalArmed = Boolean(goal && goal.phase === 'active' && activation === 'armed')
+          const promptMode = Boolean(promptPending && (goal === undefined || goal.phase === 'complete'))
+          const chip = useModeChip(
+            'goal',
+            'goal',
+            t('goalChip'),
+            t('goalChipTitle'),
+            t('goalChipAria'),
+            () => void cycle(props.sessionId),
+          )
+          if (planActive || askActive || (!goalArmed && !promptMode)) return null
+          return chip
+        }
+
+        ctx.effect(
+          () =>
+            ctx.slots.inject('conversation.input.left', () =>
+              ctx.slots.register(
+                { name: 'conversation.input.left', id: 'konata9-mode-cycle.goal', order: 60 },
+                GoalChip,
+              ),
+            ),
+          'mode-cycle: goal chip',
         )
       },
     }
