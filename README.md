@@ -21,7 +21,8 @@ Each press moves one step:
 The current mode comes from DSH's own state, not from a record this plugin keeps:
 
 - Plan mode in effect (including a `/plan` selection that has not landed yet) → **plan**.
-- Otherwise a goal exists and is continuing on its own (active and armed) → **goal**.
+- Otherwise a goal exists and is continuing on its own (active and armed), or one is waiting for its
+  objective to be entered / confirmed → **goal**.
 - Otherwise → **action**.
 
 DSH's plan badge above the composer and its goal bar keep showing the state; a short notice
@@ -31,9 +32,15 @@ DSH's plan badge above the composer and its goal bar keep showing the state; a s
 
 - An unfinished goal exists (active / paused / blocked): `/goal resume` restarts its automatic rounds.
 - No goal, or the previous one is complete:
-  - The composer has a draft: the draft becomes the new goal, and the draft is cleared on success.
   - The draft is empty: `/goal ` is written into the composer and focused; type the objective and
     press Enter (this step does not count as a switch).
+  - The composer has a draft: **nothing is created or run yet**. The draft stays in the composer, and
+    a notice says a Shift+Tab press will ask whether to run it as the goal. Pressing `⇧Tab` to leave
+    goal then shows a confirmation card, "Use this draft as the goal and start running it?":
+    - **Create and run**: creates the goal from that text, clears the composer, and its automatic
+      rounds start at once.
+    - **Cancel and clear** / `Esc` / one more `⇧Tab`: clears the composer, leaves goal, and is in
+      action.
 
 A draft that is only a slash-command token (such as the `/goal` the plugin wrote itself) is not an
 objective and is never created as a goal.
@@ -42,12 +49,11 @@ command such as `/goal clear` is never created as a goal. If a goal already exis
 is blank or only a placeholder such as `/goal`, entering goal clears it with `/goal clear` first and
 then asks for an objective, instead of resuming it with `/goal resume`.
 
-While the goal objective is still being awaited, another `⇧Tab` returns to **action** and clears the
-`/goal` prompt or unsubmitted `/goal …` command left in the composer, so no text remains that could
-trigger Goal again on the next Enter.
+An empty `/goal ` prompt returns straight to **action** on the next `⇧Tab` and is cleared without a
+confirmation card. Switching sessions closes an open confirmation card without running anything or
+clearing the draft; pressing `⇧Tab` in that session again brings the card back.
 
-A created goal starts continuing immediately, which is how DSH goals work; no extra Enter is
-needed after `⇧Tab`.
+Once a goal is confirmed it starts continuing immediately, which is how DSH goals work.
 
 ## Shortcut
 

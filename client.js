@@ -38,6 +38,11 @@ window.__ModuleLoader__.load({
         failed: 'Mode switch failed',
         createFailed: 'Could not create the goal',
         clearFailed: 'Could not clear the composer',
+        goalReady: 'Draft kept. Press Shift+Tab to confirm or cancel the goal',
+        confirmTitle: 'Use this draft as the goal and start running it?',
+        confirmCreate: 'Create and run',
+        confirmCancel: 'Cancel and clear',
+        confirmHint: 'Esc or Shift+Tab again cancels',
       },
       zh: {
         command: '切换 行动 / 计划 / 目标 模式',
@@ -54,6 +59,11 @@ window.__ModuleLoader__.load({
         failed: '模式切换失败',
         createFailed: '创建目标失败',
         clearFailed: '无法清空输入框',
+        goalReady: '已保留输入框内容；再按 Shift+Tab 时确认是否作为目标执行',
+        confirmTitle: '把输入框里的内容作为目标并开始执行？',
+        confirmCreate: '创建并执行',
+        confirmCancel: '取消并清空',
+        confirmHint: '按 Esc 或再按 Shift+Tab 取消',
       },
     }
 
@@ -69,6 +79,33 @@ window.__ModuleLoader__.load({
         get: () => current,
         push(text, tone) {
           current = { text, tone: tone === 'error' ? 'error' : 'info', seq: ++seq }
+          publish()
+        },
+        clear() {
+          if (current === null) return
+          current = null
+          publish()
+        },
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => {
+            listeners.delete(listener)
+          }
+        },
+      }
+    }
+
+    /** The one pending goal confirmation: the objective the user is deciding whether to run. */
+    function createConfirmStore() {
+      let current = null
+      const listeners = new Set()
+      const publish = () => {
+        for (const listener of [...listeners]) listener()
+      }
+      return {
+        get: () => current,
+        set(next) {
+          current = next
           publish()
         },
         clear() {
@@ -192,11 +229,51 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** Goal-confirmation card geometry; colors come from the host theme tokens. */
+    function confirmStyle() {
+      return {
+        position: 'fixed',
+        left: '50%',
+        bottom: '132px',
+        transform: 'translateX(-50%)',
+        zIndex: 1000,
+        width: 'min(440px, calc(100vw - 32px))',
+        boxSizing: 'border-box',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '10px',
+        padding: '14px 16px',
+        borderRadius: 'var(--dsw-radius-panel)',
+        background: 'var(--dsw-alias-bg-layer-2)',
+        border: '1px solid var(--dsw-alias-border-l2)',
+        boxShadow: 'var(--dsw-elevation-prominent)',
+        color: 'var(--dsw-alias-label-primary)',
+        fontSize: '13px',
+        lineHeight: '20px',
+        pointerEvents: 'auto',
+      }
+    }
+
+    /** One goal-confirmation button; the primary choice carries the brand accent border. */
+    function confirmButtonStyle(primary) {
+      return {
+        padding: '4px 12px',
+        borderRadius: 'var(--dsw-radius-sm)',
+        border: `1px solid ${primary ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-border-l2)'}`,
+        background: 'var(--dsw-alias-bg-layer-1)',
+        color: primary ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-label-primary)',
+        fontSize: '13px',
+        lineHeight: '20px',
+        cursor: 'pointer',
+      }
+    }
+
     return {
       inject: ['locale', 'shortcuts', 'slots', 'sessions', 'remote', 'remote.commands', 'remote.goals', 'uiSession'],
       apply(ctx) {
         const t = ctx.locale.bind(namespace)
         const toasts = createToastStore()
+        const confirmations = createConfirmStore()
         const inFlight = new Set()
         /** Sessions whose goal mode is only the prompt for an objective; no goal exists yet. */
         const goalPrompts = new Set()
@@ -337,6 +414,39 @@ window.__ModuleLoader__.load({
           return runCommand(sessionId, `/goal ${objective}`)
         }
 
+        /** The user confirmed the objective on the card: create the goal, clear the draft, and leave the prompt. */
+        const confirmGoal = async confirmation => {
+          if (confirmations.get() !== confirmation) return
+          inFlight.add(confirmation.sessionId)
+          confirmations.clear()
+          try {
+            const created = await createGoal(confirmation.sessionId, confirmation.objective)
+            if (!created.ok) {
+              toasts.push(created.reason, 'error')
+              return
+            }
+            writeDraft(confirmation.input, '')
+            goalPrompts.delete(confirmation.sessionId)
+            focusComposer()
+            toasts.push(t('modeGoal'), 'info')
+          } finally {
+            inFlight.delete(confirmation.sessionId)
+          }
+        }
+
+        /** The user cancelled the objective on the card: clear the composer and be in action mode. */
+        const cancelGoal = confirmation => {
+          if (confirmations.get() !== confirmation) return
+          confirmations.clear()
+          if (!writeDraft(confirmation.input, '')) {
+            toasts.push(t('clearFailed'), 'error')
+            return
+          }
+          goalPrompts.delete(confirmation.sessionId)
+          focusComposer()
+          toasts.push(t('modeAction'), 'info')
+        }
+
         /** Enter goal mode: resume an unfinished goal, or create one from the draft, or ask for an objective. */
         const enterGoal = async (sessionId, state) => {
           let goal = state.goal
@@ -363,11 +473,11 @@ window.__ModuleLoader__.load({
             focusComposer()
             return { ok: true, text: t('goalPrompt') }
           }
-          const created = await createGoal(sessionId, objective)
-          if (!created.ok) return created
-          goalPrompts.delete(sessionId)
-          writeDraft(state.input, '')
-          return { ok: true, text: t('modeGoal') }
+          // The draft is kept as a pending objective: the goal is only created when the user confirms a
+          // leave attempt, so switching into goal mode never starts a round on its own.
+          goalPrompts.add(sessionId)
+          focusComposer()
+          return { ok: true, text: t('goalReady') }
         }
 
         /** One press: read the current mode, then move one step around the cycle. */
@@ -378,6 +488,11 @@ window.__ModuleLoader__.load({
           }
           inFlight.add(sessionId)
           try {
+            const asked = confirmations.get()
+            if (asked !== null) {
+              if (asked.sessionId === sessionId) cancelGoal(asked)
+              return
+            }
             const state = await readState(sessionId)
             if (!state.ok) {
               toasts.push(state.reason, 'error')
@@ -404,7 +519,13 @@ window.__ModuleLoader__.load({
               if (!gone.ok) {
                 outcome = { text: gone.reason, tone: 'error' }
               } else if (promptPending) {
-                // Leaving the objective prompt must not leave a `/goal` line that could run Goal again.
+                const objective = objectiveOf(draft)
+                if (!isGoalPromptText(draft) && isObjective(objective)) {
+                  // The draft is a real objective: ask before anything runs; do not clear it yet.
+                  confirmations.set({ sessionId, objective, input: state.input })
+                  return
+                }
+                // Leaving the empty objective prompt must not leave a `/goal` line that could run Goal again.
                 if (!writeDraft(state.input, '')) {
                   outcome = { text: t('clearFailed'), tone: 'error' }
                 } else {
@@ -446,14 +567,88 @@ window.__ModuleLoader__.load({
           }
         }, 'mode-cycle: shortcut')
 
-        const ModeToast = () => {
+        ctx.effect(
+          () =>
+            ctx.sessions.list.subscribe(() => {
+              const pending = confirmations.get()
+              if (pending === null) return
+              const session = mainSession()
+              if (session === undefined || session.id !== pending.sessionId) confirmations.clear()
+            }),
+          'mode-cycle: confirmation follows the session on screen',
+        )
+
+        ctx.effect(() => {
+          if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined
+          const onKeyDown = event => {
+            if (event.key !== 'Escape') return
+            const pending = confirmations.get()
+            if (pending === null) return
+            event.preventDefault()
+            event.stopPropagation()
+            cancelGoal(pending)
+          }
+          document.addEventListener('keydown', onKeyDown, true)
+          return () => document.removeEventListener('keydown', onKeyDown, true)
+        }, 'mode-cycle: confirmation keys')
+
+        const ModeOverlay = () => {
           const [notice, setNotice] = React.useState(() => toasts.get())
+          const [confirmation, setConfirmation] = React.useState(() => confirmations.get())
           React.useEffect(() => toasts.subscribe(() => setNotice(toasts.get())), [])
+          React.useEffect(() => confirmations.subscribe(() => setConfirmation(confirmations.get())), [])
           React.useEffect(() => {
-            if (notice === null) return undefined
+            if (notice === null || confirmation !== null) return undefined
             const timer = setTimeout(() => toasts.clear(), TOAST_MS)
             return () => clearTimeout(timer)
-          }, [notice])
+          }, [notice, confirmation])
+          if (confirmation !== null) {
+            return React.createElement(
+              'div',
+              { role: 'alertdialog', 'aria-label': t('confirmTitle'), style: confirmStyle() },
+              React.createElement('div', { style: { fontWeight: 600 } }, t('confirmTitle')),
+              React.createElement(
+                'div',
+                {
+                  style: {
+                    color: 'var(--dsw-alias-label-secondary)',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  },
+                },
+                confirmation.objective,
+              ),
+              React.createElement(
+                'div',
+                { style: { display: 'flex', gap: '8px', justifyContent: 'flex-end' } },
+                React.createElement(
+                  'button',
+                  {
+                    type: 'button',
+                    style: confirmButtonStyle(true),
+                    onClick: () => confirmGoal(confirmation),
+                  },
+                  t('confirmCreate'),
+                ),
+                React.createElement(
+                  'button',
+                  {
+                    type: 'button',
+                    autoFocus: true,
+                    style: confirmButtonStyle(false),
+                    onClick: () => cancelGoal(confirmation),
+                  },
+                  t('confirmCancel'),
+                ),
+              ),
+              React.createElement(
+                'div',
+                { style: { fontSize: '12px', color: 'var(--dsw-alias-label-secondary)' } },
+                t('confirmHint'),
+              ),
+            )
+          }
           if (notice === null) return null
           return React.createElement(
             'div',
@@ -465,9 +660,9 @@ window.__ModuleLoader__.load({
         ctx.effect(
           () =>
             ctx.slots.inject('shell.overlay', () =>
-              ctx.slots.register({ name: 'shell.overlay', id: overlayId, order: 200 }, ModeToast),
+              ctx.slots.register({ name: 'shell.overlay', id: overlayId, order: 200 }, ModeOverlay),
             ),
-          'mode-cycle: toast',
+          'mode-cycle: overlay',
         )
       },
     }
