@@ -1,28 +1,46 @@
 # @konata9/dsh-mode-cycle
 
-用 **Shift+Tab** 在 DeepSeek Harness 当前会话的 **行动 / 计划 / 目标** 三种模式间循环切换，
+用 **Shift+Tab** 在 DeepSeek Harness 当前会话的 **行动 / 计划 / 问答 / 目标** 四种模式间循环切换，
 类似 Cursor 或 OpenCode 的模式切换。模式本身由 DSH 原生能力提供：计划模式是 `/plan`，
-目标是 `/goal`；本插件只负责用一个键在它们之间走一圈。
+问答模式是 `/ask`，目标是 `/goal`；本插件负责用一个键在它们之间走一圈，并为问答模式加上只读约束。
 
 [English](README.md) · MIT · DSH `0.3.x`
 
 ## 功能
 
-本插件注册一个命令 **切换 行动 / 计划 / 目标 模式**（默认 `⇧Tab`）。每按一次走一步：
+本插件注册一个命令 **切换 行动 / 计划 / 问答 / 目标 模式**（默认 `⇧Tab`）。每按一次走一步：
 
 | 当前模式 | 按下 `⇧Tab` 后 | 实际执行                                                                             |
 | -------- | -------------- | ------------------------------------------------------------------------------------ |
 | 行动     | 计划           | `/plan`                                                                              |
-| 计划     | 目标           | `/plan off`，再按下面「进入目标」处理                                                |
+| 计划     | 问答           | `/plan off`，再执行 `/ask`                                                           |
+| 问答     | 目标           | `/ask off`，再按下面「进入目标」处理                                                 |
 | 目标     | 行动           | 有具体目标：`/goal pause`（目标与进度保留）；没有具体目标：`/goal clear`（直接退出） |
 
 当前模式由 DSH 的状态决定，而不是插件自己的记录：
 
 - 计划模式生效（含尚未落地的 `/plan` 选择）→ **计划**。
+- 否则，问答模式生效 → **问答**。
 - 否则，存在目标且处于自动续跑（active 且 armed），或正在等待输入 / 确认目标 → **目标**。
 - 否则 → **行动**。
 
-输入框上方的「计划」徽章和目标栏仍然显示当前状态；切换时底部弹出一条提示（「模式：计划」等）。
+输入框上方的「计划」徽章和目标栏仍然显示当前状态；问答生效时输入框工具栏会显示一个可点击的「问答」
+徽章（点击退出）；切换时底部弹出一条提示（「模式：计划」等）。
+
+### 问答（只读）
+
+- **进入**：按 `⇧Tab` 走到「问答」，或输入 `/ask`；`/ask <问题>` 进入并直接提问；`/ask off` 退出；
+  也可以点击输入框工具栏的「问答」徽章退出。状态保持到切走，不会一轮就自动退出。
+- **做什么**：agent 可以读文件、搜索代码、查会话、联网查资料，然后回答问题并在聊天里作答、引用路径与行号。
+- **不做什么**：不改文件，不跑 shell，不改 goal / 定时任务 / 会话设置，不委派子 agent 或 workflow。
+  除了系统提示词里的 `ask:policy` 约束，工具守卫会在分发前直接拒绝写类工具——
+  `write`、`edit`、`apply_patch`、`bash`、`pwsh`、`subagent`、`workflow`、`create_goal`、
+  `schedule_create`、`generate_image`、`cua_run_code`、`run_code` 等——模型忘记了也会被拦，
+  并收到「Ask mode is read-only」的拒绝说明。只读的 `read`、`glob`、`grep`、`web_search`、
+  `web_fetch` 等照常可用。
+- **与其它模式**：同一时间只有一个模式。从计划进入问答会先 `/plan off`（如有已续跑的 goal 还会先
+  `/goal pause`）；从问答进入目标会先 `/ask off`。
+- 问答状态来自会话日志里的 `/ask` 命令记录（不新增事件类型），刷新、恢复、fork 后都保留。
 
 ### 进入目标
 
@@ -46,9 +64,9 @@
 
 ## 快捷键
 
-| 操作                         | macOS  | Windows     | Linux / Web |
-| ---------------------------- | ------ | ----------- | ----------- |
-| 切换 行动 / 计划 / 目标 模式 | `⇧Tab` | `Shift+Tab` | 默认不绑定  |
+| 操作                                | macOS  | Windows     | Linux / Web |
+| ----------------------------------- | ------ | ----------- | ----------- |
+| 切换 行动 / 计划 / 问答 / 目标 模式 | `⇧Tab` | `Shift+Tab` | 默认不绑定  |
 
 DSH 的快捷键框架只允许 Desktop 的 macOS 与 Windows 使用「仅 Shift」的默认键位；Linux Desktop 和
 所有 Web 端会拒绝这种默认值，所以这两个平台上命令存在但默认无绑定，可以手动绑一个 DSH 允许的组合。
@@ -95,7 +113,7 @@ dsh plugin --profile desktop add /path/to/dsh-mode-cycle
 
 ## 修改快捷键
 
-**设置 → 通用 → 编辑快捷键**（或 `⌘/Ctrl+/`），找到 **切换 行动 / 计划 / 目标 模式**，录制新的组合键。
+**设置 → 通用 → 编辑快捷键**（或 `⌘/Ctrl+/`），找到 **切换 行动 / 计划 / 问答 / 目标 模式**，录制新的组合键。
 
 ## 限制
 
@@ -108,12 +126,19 @@ dsh plugin --profile desktop add /path/to/dsh-mode-cycle
 - 「等待输入目标」的标记按会话存在插件内存里，刷新页面后会用输入框里裸的 `/goal` 草稿兜底识别。
 - 用草稿创建目标时，草稿若整段是 `clear` / `pause` / `resume` 或以 `edit ` 开头，
   并且 Host 没有暴露创建接口，会被 `/goal` 解析成控制指令；插件此时拒绝执行并提示换个说法。
+- 问答模式的「只读」是工具层约束，不是沙箱：`read` 能读到的文件仍照常读得到（受文件沙箱与正常权限约束）。
+  守卫的拒绝名单是固定的，未知的第三方 / MCP 写类工具默认不会被拦，需要自己把它加进名单。
+- `run_code`（PTC 的程序入口）在问答模式下也被拦，因为程序可以绕过工具守卫直接做副作用；
+  所以在 PTC-only 的 preset 里，问答模式没有可用的读工具，只能回答已知信息。
+- 直接 `/ask` 进入时会尽力退出计划模式并暂停已续跑的 goal（依赖相应的服务存在）；服务缺席时跳过。
 - 插件使用 DSH 客户端服务（`ctx.shortcuts`、`ctx.sessions`、`ctx.uiSession`、`ctx.remote.commands`、
-  `ctx.remote.goals`、`ctx.locale`、`ctx.slots`）与 `shell.overlay` 插槽，并读取输入框的
+  `ctx.remote.goals`、`ctx.locale`、`ctx.slots`），使用 Host 的 `ctx.commands`、`ctx.systemPrompt`、
+  `ctx.tools.guard`、`ctx.sessionProjections`，并用 `shell.overlay`、`conversation.input.left` 插槽，
+  还读取输入框的
   `data-composer-input`、菜单的 `data-trigger-menu` / `role="listbox"`、右侧栏的
   `data-sidebar-right-session` 标记，均为内部 API。`engines.dsh` 锁定为 `^0.3.0-rc.4`；
   DSH 更新后若这些接口或标记变化，需要同步更新本插件。
-- 本插件不新增常驻界面：模式指示沿用 DSH 的计划徽章与目标栏。
+- 常驻界面只新增了问答模式的一个「问答」徽章；计划与目标的指示沿用 DSH 原生徽章与目标栏。
 
 ## 兼容性
 

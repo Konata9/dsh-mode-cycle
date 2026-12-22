@@ -27,13 +27,17 @@ window.__ModuleLoader__.load({
 
     const dictionaries = {
       en: {
-        command: 'Cycle action / plan / goal mode',
+        command: 'Cycle action / plan / ask / goal mode',
         noSession: 'Select a session first',
         planUnavailable: 'Plan mode is not available in this session',
         modeAction: 'Mode: action',
         modeActionCleared: 'Mode: action (placeholder goal cleared)',
         modePlan: 'Mode: plan',
         modeGoal: 'Mode: goal',
+        modeAsk: 'Mode: ask',
+        askChip: 'Ask',
+        askChipTitle: 'Ask mode: read-only Q&A. Click to leave.',
+        askChipAria: 'Leave Ask mode',
         goalPrompt: 'Type the goal, then press Enter',
         goalNeedsDraft: 'Type a goal in the composer first',
         goalReserved: 'The draft starts with a /goal keyword; rephrase it and try again',
@@ -48,13 +52,17 @@ window.__ModuleLoader__.load({
         confirmHint: 'Esc or Shift+Tab again cancels',
       },
       zh: {
-        command: '切换 行动 / 计划 / 目标 模式',
+        command: '切换 行动 / 计划 / 问答 / 目标 模式',
         noSession: '请先选择一个会话',
         planUnavailable: '当前会话不支持计划模式',
         modeAction: '模式：行动',
         modeActionCleared: '模式：行动（已清除空目标）',
         modePlan: '模式：计划',
         modeGoal: '模式：目标',
+        modeAsk: '模式：问答',
+        askChip: '问答',
+        askChipTitle: '问答模式：只读问答。点击退出。',
+        askChipAria: '退出问答模式',
         goalPrompt: '请输入目标后回车',
         goalNeedsDraft: '请先在输入框里输入目标',
         goalReserved: '草稿以 /goal 关键字开头，请换个说法再试',
@@ -118,14 +126,16 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * The mode on screen: plan wins, then an armed active goal or a goal prompt awaiting an objective,
-     * then plain action.
+     * The mode on screen: plan wins, then ask, then an armed active goal or a goal prompt awaiting an
+     * objective, then plain action.
      * @param planActive - effective plan state.
+     * @param askActive - whether the ask projection reports the read-only Q&A stance.
      * @param goal - current goal snapshot, if any.
      * @param promptPending - the user is being asked for a goal objective in the composer.
      */
-    function modeOf(planActive, goal, promptPending) {
+    function modeOf(planActive, askActive, goal, promptPending) {
       if (planActive) return 'plan'
+      if (askActive) return 'ask'
       if (isArmed(goal) || promptPending) return 'goal'
       return 'action'
     }
@@ -133,7 +143,8 @@ window.__ModuleLoader__.load({
     /** One step around the cycle. */
     function nextMode(mode) {
       if (mode === 'action') return 'plan'
-      if (mode === 'plan') return 'goal'
+      if (mode === 'plan') return 'ask'
+      if (mode === 'ask') return 'goal'
       return 'action'
     }
 
@@ -256,6 +267,24 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** The Ask status chip in the composer toolbar, matching the native plan chip. */
+    function askChipStyle() {
+      return {
+        display: 'inline-flex',
+        alignItems: 'center',
+        height: '28px',
+        padding: '0 8px',
+        border: 'none',
+        borderRadius: 'var(--dsw-radius-sm)',
+        background: 'var(--dsw-alias-state-business-tertiary)',
+        color: 'var(--dsw-alias-state-business-primary)',
+        fontSize: '13px',
+        fontWeight: 500,
+        lineHeight: '20px',
+        cursor: 'pointer',
+      }
+    }
+
     return {
       inject: ['locale', 'shortcuts', 'slots', 'sessions', 'remote', 'remote.commands', 'remote.goals', 'uiSession'],
       apply(ctx) {
@@ -371,17 +400,22 @@ window.__ModuleLoader__.load({
           if (binding === undefined) return { ok: false, reason: t('noSession') }
           const plan = effectivePlan(binding.session.projections.faceOf('plan').getSnapshot())
           if (plan === undefined) return { ok: false, reason: t('planUnavailable') }
+          const askView = binding.session.projections.faceOf('ask').getSnapshot()
+          const askActive = Boolean(askView && askView.active === true)
           const projection = binding.session.projections.faceOf('goal').getSnapshot()
           let goal = projection && projection.goal ? projection.goal : undefined
           if (goal && goal.phase === 'active') {
             const live = await readGoal(sessionId)
             if (live && live.id === goal.id) goal = { ...goal, activation: live.activation }
           }
-          return { ok: true, plan, goal, input: inputOf(sessionId) }
+          return { ok: true, plan, askActive, goal, input: inputOf(sessionId) }
         }
 
         const leavePlan = (sessionId, planActive) =>
           planActive ? runCommand(sessionId, '/plan off') : Promise.resolve({ ok: true })
+
+        const leaveAsk = (sessionId, askActive) =>
+          askActive ? runCommand(sessionId, '/ask off') : Promise.resolve({ ok: true })
 
         /**
          * Leave goal mode: pause a goal that carries an objective, clear one that does not.
@@ -481,8 +515,22 @@ window.__ModuleLoader__.load({
           return entered.ok ? { ok: true, text: t('modePlan') } : { ok: false, reason: entered.reason }
         }
 
-        /** Enter goal mode from plan: leave plan first, then the goal entry logic. */
+        /** Enter ask mode: leave any running goal and plan mode first, then /ask. */
+        const enterAsk = async (sessionId, state) => {
+          const leftGoal = await leaveGoal(sessionId, state.goal)
+          if (!leftGoal.ok) return { ok: false, reason: leftGoal.reason }
+          const leftPlan = await leavePlan(sessionId, state.plan)
+          if (!leftPlan.ok) return { ok: false, reason: leftPlan.reason }
+          const entered = await runCommand(sessionId, '/ask')
+          if (!entered.ok) return entered
+          goalPrompts.delete(sessionId)
+          return { ok: true, text: t('modeAsk') }
+        }
+
+        /** Enter goal mode: leave ask mode and plan mode first, then the goal entry logic. */
         const enterGoalMode = async (sessionId, state) => {
+          const leftAsk = await leaveAsk(sessionId, state.askActive)
+          if (!leftAsk.ok) return leftAsk
           const left = await leavePlan(sessionId, state.plan)
           return left.ok ? enterGoal(sessionId, state) : left
         }
@@ -524,11 +572,13 @@ window.__ModuleLoader__.load({
               return
             }
             if (state.goal !== undefined) goalPrompts.delete(sessionId)
+            if (state.askActive) goalPrompts.delete(sessionId)
             const draft = draftOf(state.input)
             const promptPending = goalPrompts.has(sessionId) || (state.goal === undefined && isGoalPromptText(draft))
-            const target = nextMode(modeOf(state.plan, state.goal, promptPending))
+            const target = nextMode(modeOf(state.plan, state.askActive, state.goal, promptPending))
             let entered
             if (target === 'plan') entered = await enterPlan(sessionId, state)
+            else if (target === 'ask') entered = await enterAsk(sessionId, state)
             else if (target === 'goal') entered = await enterGoalMode(sessionId, state)
             else entered = await enterAction(sessionId, state, draft, promptPending)
             if (entered.pending) return
@@ -550,7 +600,7 @@ window.__ModuleLoader__.load({
             return ctx.shortcuts.register({
               id: commandId,
               label: () => t('command'),
-              aliases: ['mode', 'plan', 'goal', 'action', 'cycle mode', '切换模式'],
+              aliases: ['mode', 'plan', 'ask', 'goal', 'action', 'cycle mode', '切换模式', '问答'],
               defaults: { 'desktop:macos': SHIFT_TAB, 'desktop:windows': SHIFT_TAB },
               regions: ['page', 'editable'],
               modals: [],
@@ -661,6 +711,36 @@ window.__ModuleLoader__.load({
               ctx.slots.register({ name: 'shell.overlay', id: overlayId, order: 200 }, ModeOverlay),
             ),
           'mode-cycle: overlay',
+        )
+
+        /** Composer toolbar chip: visible only while the ask projection reports Ask mode. */
+        const AskChip = props => {
+          const ask = props.useProjection('ask')
+          if (!ask || ask.active !== true) return null
+          const leave = () => {
+            void runCommand(props.sessionId, '/ask off').then(result => {
+              toasts.push(result.ok ? t('modeAction') : result.reason, result.ok ? 'info' : 'error')
+            })
+          }
+          return React.createElement(
+            'button',
+            {
+              type: 'button',
+              title: t('askChipTitle'),
+              'aria-label': t('askChipAria'),
+              style: askChipStyle(),
+              onClick: leave,
+            },
+            t('askChip'),
+          )
+        }
+
+        ctx.effect(
+          () =>
+            ctx.slots.inject('conversation.input.left', () =>
+              ctx.slots.register({ name: 'conversation.input.left', id: 'konata9-mode-cycle.ask', order: 50 }, AskChip),
+            ),
+          'mode-cycle: ask chip',
         )
       },
     }

@@ -1,32 +1,53 @@
 # @konata9/dsh-mode-cycle
 
-Press **Shift+Tab** to cycle the DeepSeek Harness session on screen between **action**, **plan**
-and **goal**, like the mode switch in Cursor or OpenCode. The modes themselves are DSH's own:
-plan mode is `/plan` and a goal is `/goal`. This plugin only walks one step around them with a
-single key.
+Press **Shift+Tab** to cycle the DeepSeek Harness session on screen between **action**, **plan**,
+**ask** and **goal**, like the mode switch in Cursor or OpenCode. Plan mode is `/plan`, ask mode is
+`/ask` and a goal is `/goal`. This plugin walks one step around them with a single key and adds the
+read-only constraints for ask mode.
 
 [中文](README.zh.md) · MIT · DSH `0.3.x`
 
 ## Features
 
-The plugin registers one command, **Cycle action / plan / goal mode** (`⇧Tab` by default).
+The plugin registers one command, **Cycle action / plan / ask / goal mode** (`⇧Tab` by default).
 Each press moves one step:
 
 | Current mode | After `⇧Tab` | What runs                                                                                                    |
 | ------------ | ------------ | ------------------------------------------------------------------------------------------------------------ |
 | action       | plan         | `/plan`                                                                                                      |
-| plan         | goal         | `/plan off`, then "Entering goal" below                                                                      |
+| plan         | ask          | `/plan off`, then `/ask`                                                                                     |
+| ask          | goal         | `/ask off`, then "Entering goal" below                                                                       |
 | goal         | action       | with an objective: `/goal pause` (the goal and its progress stay); without one: `/goal clear` (straight out) |
 
 The current mode comes from DSH's own state, not from a record this plugin keeps:
 
 - Plan mode in effect (including a `/plan` selection that has not landed yet) → **plan**.
+- Otherwise, ask mode in effect → **ask**.
 - Otherwise a goal exists and is continuing on its own (active and armed), or one is waiting for its
   objective to be entered / confirmed → **goal**.
 - Otherwise → **action**.
 
-DSH's plan badge above the composer and its goal bar keep showing the state; a short notice
+DSH's plan badge above the composer and its goal bar keep showing the state; while ask mode is
+active a clickable **Ask** chip appears in the composer toolbar (click it to leave). A short notice
 ("Mode: plan") appears at the bottom of the window on every switch.
+
+### Ask mode (read-only)
+
+- **Enter**: press `⇧Tab` to reach **ask**, or type `/ask`; `/ask <question>` enters and asks the
+  question at once; `/ask off` leaves; clicking the **Ask** chip in the composer toolbar also leaves.
+  The mode stays until you switch away; it does not end after one turn.
+- **What it does**: the agent reads files, searches the codebase, inspects the session and searches the
+  web when useful, then answers in chat, citing paths and line numbers.
+- **What it does not do**: no file edits, no shell, no goal/schedule/settings changes, no sub-agents
+  or workflows. Besides the `ask:policy` system-prompt section, a tool guard refuses state-changing
+  tools before dispatch — `write`, `edit`, `apply_patch`, `bash`, `pwsh`, `subagent`, `workflow`,
+  `create_goal`, `schedule_create`, `generate_image`, `cua_run_code`, `run_code` and others — even
+  when the model forgets, with an "Ask mode is read-only" denial. Read-only tools such as `read`,
+  `glob`, `grep`, `web_search` and `web_fetch` stay available.
+- **Other modes**: only one mode is active at a time. Plan → ask runs `/plan off` (and pauses an armed
+  goal first); ask → goal runs `/ask off` first.
+- Ask state is derived from the durable `/ask` command records (no new session event type), so it
+  survives reload, resume and fork.
 
 ### Entering goal
 
@@ -57,9 +78,9 @@ Once a goal is confirmed it starts continuing immediately, which is how DSH goal
 
 ## Shortcut
 
-| Action                     | macOS  | Windows     | Linux / Web        |
-| -------------------------- | ------ | ----------- | ------------------ |
-| Cycle action / plan / goal | `⇧Tab` | `Shift+Tab` | unbound by default |
+| Action                           | macOS  | Windows     | Linux / Web        |
+| -------------------------------- | ------ | ----------- | ------------------ |
+| Cycle action / plan / ask / goal | `⇧Tab` | `Shift+Tab` | unbound by default |
 
 DSH's shortcut framework accepts a Shift-only default only on Desktop for macOS and Windows;
 Linux Desktop and every Web profile reject it. The command still exists there, just without a
@@ -109,7 +130,7 @@ You can also paste the package name, Git URL or local directory into **Plugins �
 ## Rebinding
 
 Open **Settings → General → Edit shortcuts** (or `⌘/Ctrl+/`), find
-**Cycle action / plan / goal mode**, and record a new combination.
+**Cycle action / plan / ask / goal mode**, and record a new combination.
 
 ## Limits
 
@@ -127,12 +148,20 @@ Open **Settings → General → Edit shortcuts** (or `⌘/Ctrl+/`), find
 - A draft that is exactly `clear`, `pause` or `resume`, or starts with `edit `, would be read by
   `/goal` as a control verb. When the Host exposes no create endpoint, the plugin refuses such a
   draft and asks you to rephrase it.
+- Ask mode's read-only rule is a tool-level constraint, not a sandbox: files `read` can reach stay
+  readable (under the normal file sandbox and permissions). The guard's deny list is fixed; unknown
+  third-party or MCP write tools are not blocked by default and have to be added to the list.
+- `run_code` (the PTC program entry) is also denied in ask mode, because a program could bypass the
+  guard with direct side effects. A PTC-only preset therefore has no read tools in ask mode.
+- A direct `/ask` tries to leave plan mode and pause an armed goal (when those services exist) and
+  skips the step when they are absent.
 - The plugin uses DSH client services (`ctx.shortcuts`, `ctx.sessions`, `ctx.uiSession`,
   `ctx.remote.commands`, `ctx.remote.goals`, `ctx.locale`, `ctx.slots`) and the `shell.overlay`
   slot, and reads the `data-composer-input`, `data-trigger-menu` / `role="listbox"` and
   `data-sidebar-right-session` markers. All of them are internal APIs. `engines.dsh` is pinned to
   `^0.3.0-rc.4`; if a DSH update changes these APIs or markers, the plugin needs the same change.
-- The plugin adds no permanent UI: the mode is shown by DSH's plan badge and goal bar.
+- The only permanent UI this plugin adds is the Ask chip; plan and goal indicators stay DSH's own
+  badges and goal bar.
 
 ## Compatibility
 
