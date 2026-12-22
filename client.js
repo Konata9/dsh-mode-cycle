@@ -21,6 +21,9 @@ window.__ModuleLoader__.load({
     const COMPOSER_INPUT = '[data-composer-input]'
     const SIDE_CONVERSATION = '[data-sidebar-right-session]'
     const OPEN_MENU = '[data-trigger-menu], [role="listbox"]'
+    const OPEN_MODAL = '[role="dialog"][aria-modal="true"], [data-menu-popup], [role="menu"]'
+    /** The goal command token at the start of a composer draft, in either supported spelling. */
+    const GOAL_COMMAND = /^\/(?:goal|目标)(?=\s|$)/iu
 
     const dictionaries = {
       en: {
@@ -67,36 +70,8 @@ window.__ModuleLoader__.load({
       },
     }
 
-    /** Latest notice for the overlay; `seq` keeps a repeated text a new notice. */
-    function createToastStore() {
-      let current = null
-      let seq = 0
-      const listeners = new Set()
-      const publish = () => {
-        for (const listener of [...listeners]) listener()
-      }
-      return {
-        get: () => current,
-        push(text, tone) {
-          current = { text, tone: tone === 'error' ? 'error' : 'info', seq: ++seq }
-          publish()
-        },
-        clear() {
-          if (current === null) return
-          current = null
-          publish()
-        },
-        subscribe(listener) {
-          listeners.add(listener)
-          return () => {
-            listeners.delete(listener)
-          }
-        },
-      }
-    }
-
-    /** The one pending goal confirmation: the objective the user is deciding whether to run. */
-    function createConfirmStore() {
+    /** Minimal pub-sub signal: one current value with get/set/clear/subscribe. */
+    function createSignalStore() {
       let current = null
       const listeners = new Set()
       const publish = () => {
@@ -119,6 +94,20 @@ window.__ModuleLoader__.load({
             listeners.delete(listener)
           }
         },
+      }
+    }
+
+    /** Latest notice for the overlay; `seq` keeps a repeated text a new notice. */
+    function createToastStore() {
+      const store = createSignalStore()
+      let seq = 0
+      return {
+        get: store.get,
+        push(text, tone) {
+          store.set({ text, tone: tone === 'error' ? 'error' : 'info', seq: ++seq })
+        },
+        clear: store.clear,
+        subscribe: store.subscribe,
       }
     }
 
@@ -152,7 +141,13 @@ window.__ModuleLoader__.load({
     function collidesWithGoalGrammar(text) {
       const trimmed = text.trim()
       const control = trimmed.toLowerCase()
-      return control === 'clear' || control === 'pause' || control === 'resume' || /^edit\s/iu.test(trimmed)
+      return (
+        control === 'clear' ||
+        control === 'pause' ||
+        control === 'resume' ||
+        control === 'edit' ||
+        /^edit\s/iu.test(trimmed)
+      )
     }
 
     /** Whether text is a real objective: not blank, and not a bare slash-command token such as `/goal`. */
@@ -161,9 +156,6 @@ window.__ModuleLoader__.load({
       const trimmed = text.trim()
       return trimmed.length > 0 && !/^\/\S+$/u.test(trimmed)
     }
-
-    /** The goal command token at the start of a composer draft, in either supported spelling. */
-    const GOAL_COMMAND = /^\/(?:goal|目标)(?=\s|$)/iu
 
     /**
      * The objective a composer draft carries: a leading `/goal` or `/目标` command token is the way
@@ -208,22 +200,29 @@ window.__ModuleLoader__.load({
       return fallback
     }
 
+    /** Text scale shared by the overlay surfaces and their buttons. */
+    const overlayFont = { fontSize: '13px', lineHeight: '20px' }
+
+    /** Shared geometry and surface of the bottom overlays; colors come from the host theme tokens. */
+    const overlayBaseStyle = {
+      ...overlayFont,
+      position: 'fixed',
+      left: '50%',
+      bottom: '132px',
+      transform: 'translateX(-50%)',
+      zIndex: 1000,
+      borderRadius: 'var(--dsw-radius-panel)',
+      background: 'var(--dsw-alias-bg-layer-2)',
+      border: '1px solid var(--dsw-alias-border-l2)',
+      boxShadow: 'var(--dsw-elevation-prominent)',
+    }
+
     /** Toast geometry; colors come from the host theme tokens. */
     function toastStyle(tone) {
       return {
-        position: 'fixed',
-        left: '50%',
-        bottom: '132px',
-        transform: 'translateX(-50%)',
-        zIndex: 1000,
+        ...overlayBaseStyle,
         padding: '8px 14px',
-        borderRadius: 'var(--dsw-radius-panel)',
-        background: 'var(--dsw-alias-bg-layer-2)',
-        border: '1px solid var(--dsw-alias-border-l2)',
-        boxShadow: 'var(--dsw-elevation-prominent)',
         color: tone === 'error' ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-label-primary)',
-        fontSize: '13px',
-        lineHeight: '20px',
         whiteSpace: 'nowrap',
         pointerEvents: 'none',
       }
@@ -232,24 +231,14 @@ window.__ModuleLoader__.load({
     /** Goal-confirmation card geometry; colors come from the host theme tokens. */
     function confirmStyle() {
       return {
-        position: 'fixed',
-        left: '50%',
-        bottom: '132px',
-        transform: 'translateX(-50%)',
-        zIndex: 1000,
+        ...overlayBaseStyle,
         width: 'min(440px, calc(100vw - 32px))',
         boxSizing: 'border-box',
         display: 'flex',
         flexDirection: 'column',
         gap: '10px',
         padding: '14px 16px',
-        borderRadius: 'var(--dsw-radius-panel)',
-        background: 'var(--dsw-alias-bg-layer-2)',
-        border: '1px solid var(--dsw-alias-border-l2)',
-        boxShadow: 'var(--dsw-elevation-prominent)',
         color: 'var(--dsw-alias-label-primary)',
-        fontSize: '13px',
-        lineHeight: '20px',
         pointerEvents: 'auto',
       }
     }
@@ -257,13 +246,12 @@ window.__ModuleLoader__.load({
     /** One goal-confirmation button; the primary choice carries the brand accent border. */
     function confirmButtonStyle(primary) {
       return {
+        ...overlayFont,
         padding: '4px 12px',
         borderRadius: 'var(--dsw-radius-sm)',
         border: `1px solid ${primary ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-border-l2)'}`,
         background: 'var(--dsw-alias-bg-layer-1)',
         color: primary ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-label-primary)',
-        fontSize: '13px',
-        lineHeight: '20px',
         cursor: 'pointer',
       }
     }
@@ -273,7 +261,8 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         const t = ctx.locale.bind(namespace)
         const toasts = createToastStore()
-        const confirmations = createConfirmStore()
+        /** The one pending goal confirmation: the objective the user is deciding whether to run. */
+        const confirmations = createSignalStore()
         const inFlight = new Set()
         /** Sessions whose goal mode is only the prompt for an objective; no goal exists yet. */
         const goalPrompts = new Set()
@@ -308,6 +297,9 @@ window.__ModuleLoader__.load({
           return true
         }
 
+        /** The composer draft text of one input binding, or '' when unavailable. */
+        const draftOf = input => (input && typeof input.state.draft === 'string' ? input.state.draft : '')
+
         /** Hand the keyboard back to the main composer, if one is on screen. */
         const focusComposer = () => {
           if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return
@@ -338,19 +330,25 @@ window.__ModuleLoader__.load({
           return typeof document !== 'undefined' && document.querySelector(OPEN_MENU) !== null
         }
 
+        /** Normalize one Typert remote call ({ok,value,error} or a throw) into {ok,value} / {ok:false,reason}. */
+        const attemptRemote = async (call, fallback) => {
+          try {
+            const response = await call()
+            const failure = remoteFailure(response, fallback)
+            return failure === null ? { ok: true, value: response.value } : { ok: false, reason: failure }
+          } catch (error) {
+            return { ok: false, reason: reasonOf(error, fallback) }
+          }
+        }
+
         /** Run one slash command through the Host; a refused or failed command reports its reason. */
         const runCommand = async (sessionId, line) => {
-          try {
-            const result = await ctx.remote.commands.execute(sessionId, line, [])
-            const failure = remoteFailure(result, t('failed'))
-            if (failure !== null) return { ok: false, reason: failure }
-            if (result.value === undefined) return { ok: false, reason: `${t('failed')}: ${line}` }
-            const outcome = result.value.result
-            if (outcome && outcome.kind === 'error') return { ok: false, reason: outcome.text || t('failed') }
-            return { ok: true }
-          } catch (error) {
-            return { ok: false, reason: reasonOf(error, t('failed')) }
-          }
+          const result = await attemptRemote(() => ctx.remote.commands.execute(sessionId, line, []), t('failed'))
+          if (!result.ok) return result
+          if (result.value === undefined) return { ok: false, reason: `${t('failed')}: ${line}` }
+          const outcome = result.value.result
+          if (outcome && outcome.kind === 'error') return { ok: false, reason: outcome.text || t('failed') }
+          return { ok: true }
         }
 
         /** Live goal view; activation is process-local and absent from the projection. */
@@ -402,13 +400,7 @@ window.__ModuleLoader__.load({
         const createGoal = async (sessionId, objective) => {
           const goals = ctx.remote.goals
           if (goals && typeof goals.create === 'function') {
-            try {
-              const response = await goals.create(sessionId, { objective })
-              const failure = remoteFailure(response, t('createFailed'))
-              return failure === null ? { ok: true } : { ok: false, reason: failure }
-            } catch (error) {
-              return { ok: false, reason: reasonOf(error, t('createFailed')) }
-            }
+            return attemptRemote(() => goals.create(sessionId, { objective }), t('createFailed'))
           }
           if (collidesWithGoalGrammar(objective)) return { ok: false, reason: t('goalReserved') }
           return runCommand(sessionId, `/goal ${objective}`)
@@ -462,7 +454,7 @@ window.__ModuleLoader__.load({
             const resumed = await runCommand(sessionId, '/goal resume')
             return resumed.ok ? { ok: true, text: t('modeGoal') } : resumed
           }
-          const draft = state.input && typeof state.input.state.draft === 'string' ? state.input.state.draft.trim() : ''
+          const draft = draftOf(state.input).trim()
           const objective = objectiveOf(draft)
           if (isGoalPromptText(draft) || !isObjective(objective)) {
             // An empty draft gets the `/goal ` prompt; a draft that is already a bare command token is left as it is.
@@ -478,6 +470,39 @@ window.__ModuleLoader__.load({
           goalPrompts.add(sessionId)
           focusComposer()
           return { ok: true, text: t('goalReady') }
+        }
+
+        /** Enter plan mode: leave any running goal first, then /plan. */
+        const enterPlan = async (sessionId, state) => {
+          // A goal whose activation read failed may still be armed; plan mode keeps one mode at a time.
+          const left = await leaveGoal(sessionId, state.goal)
+          const entered = left.ok ? await runCommand(sessionId, '/plan') : left
+          if (entered.ok) goalPrompts.delete(sessionId)
+          return entered.ok ? { ok: true, text: t('modePlan') } : { ok: false, reason: entered.reason }
+        }
+
+        /** Enter goal mode from plan: leave plan first, then the goal entry logic. */
+        const enterGoalMode = async (sessionId, state) => {
+          const left = await leavePlan(sessionId, state.plan)
+          return left.ok ? enterGoal(sessionId, state) : left
+        }
+
+        /** Enter action mode: leave plan and goal, then resolve any pending objective prompt. */
+        const enterAction = async (sessionId, state, draft, promptPending) => {
+          const left = await leavePlan(sessionId, state.plan)
+          const gone = left.ok ? await leaveGoal(sessionId, state.goal) : left
+          if (!gone.ok) return { ok: false, reason: gone.reason }
+          if (!promptPending) return { ok: true, text: gone.cleared ? t('modeActionCleared') : t('modeAction') }
+          const objective = objectiveOf(draft)
+          if (!isGoalPromptText(draft) && isObjective(objective)) {
+            // The draft is a real objective: ask before anything runs; do not clear it yet.
+            confirmations.set({ sessionId, objective, input: state.input })
+            return { ok: true, pending: true }
+          }
+          // Leaving the empty objective prompt must not leave a `/goal` line that could run Goal again.
+          if (!writeDraft(state.input, '')) return { ok: false, reason: t('clearFailed') }
+          goalPrompts.delete(sessionId)
+          return { ok: true, text: t('modeAction') }
         }
 
         /** One press: read the current mode, then move one step around the cycle. */
@@ -499,44 +524,15 @@ window.__ModuleLoader__.load({
               return
             }
             if (state.goal !== undefined) goalPrompts.delete(sessionId)
-            const draft = state.input && typeof state.input.state.draft === 'string' ? state.input.state.draft : ''
+            const draft = draftOf(state.input)
             const promptPending = goalPrompts.has(sessionId) || (state.goal === undefined && isGoalPromptText(draft))
             const target = nextMode(modeOf(state.plan, state.goal, promptPending))
-            let outcome
-            if (target === 'plan') {
-              // A goal whose activation read failed may still be armed; plan mode keeps one mode at a time.
-              const left = await leaveGoal(sessionId, state.goal)
-              const entered = left.ok ? await runCommand(sessionId, '/plan') : left
-              if (entered.ok) goalPrompts.delete(sessionId)
-              outcome = entered.ok ? { text: t('modePlan') } : { text: entered.reason, tone: 'error' }
-            } else if (target === 'goal') {
-              const left = await leavePlan(sessionId, state.plan)
-              const entered = left.ok ? await enterGoal(sessionId, state) : left
-              outcome = entered.ok ? { text: entered.text } : { text: entered.reason, tone: 'error' }
-            } else {
-              const left = await leavePlan(sessionId, state.plan)
-              const gone = left.ok ? await leaveGoal(sessionId, state.goal) : left
-              if (!gone.ok) {
-                outcome = { text: gone.reason, tone: 'error' }
-              } else if (promptPending) {
-                const objective = objectiveOf(draft)
-                if (!isGoalPromptText(draft) && isObjective(objective)) {
-                  // The draft is a real objective: ask before anything runs; do not clear it yet.
-                  confirmations.set({ sessionId, objective, input: state.input })
-                  return
-                }
-                // Leaving the empty objective prompt must not leave a `/goal` line that could run Goal again.
-                if (!writeDraft(state.input, '')) {
-                  outcome = { text: t('clearFailed'), tone: 'error' }
-                } else {
-                  goalPrompts.delete(sessionId)
-                  outcome = { text: t('modeAction') }
-                }
-              } else {
-                outcome = { text: gone.cleared ? t('modeActionCleared') : t('modeAction') }
-              }
-            }
-            toasts.push(outcome.text, outcome.tone)
+            let entered
+            if (target === 'plan') entered = await enterPlan(sessionId, state)
+            else if (target === 'goal') entered = await enterGoalMode(sessionId, state)
+            else entered = await enterAction(sessionId, state, draft, promptPending)
+            if (entered.pending) return
+            toasts.push(entered.ok ? entered.text : entered.reason, entered.ok ? 'info' : 'error')
           } finally {
             inFlight.delete(sessionId)
           }
@@ -584,6 +580,8 @@ window.__ModuleLoader__.load({
             if (event.key !== 'Escape') return
             const pending = confirmations.get()
             if (pending === null) return
+            // A dialog or menu owns Escape while it is open; let it close instead of cancelling the card.
+            if (document.querySelector(OPEN_MODAL) !== null) return
             event.preventDefault()
             event.stopPropagation()
             cancelGoal(pending)

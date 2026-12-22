@@ -84,6 +84,7 @@ function createHarness(options = {}) {
     openState: options.openState ?? 'open',
     create: options.create,
     menuOpen: options.menuOpen ?? false,
+    modalOpen: options.modalOpen ?? false,
     registerThrows: options.registerThrows ?? false,
   }
   const commands = []
@@ -92,12 +93,15 @@ function createHarness(options = {}) {
   const draftWrites = []
   const registered = []
   const overlays = []
-  const focused = []
   const keydownListeners = new Set()
   const listListeners = new Set()
 
   globalThis.document = {
-    querySelector: selector => (state.menuOpen && /trigger-menu|listbox/u.test(selector) ? {} : null),
+    querySelector: selector => {
+      if (state.menuOpen && /trigger-menu|listbox/u.test(selector)) return {}
+      if (state.modalOpen && /dialog|menu-popup|role="menu"/u.test(selector)) return {}
+      return null
+    },
     querySelectorAll: () => [element({ composer: true, side: true }), element({ composer: true })],
     addEventListener(type, listener) {
       if (type === 'keydown') keydownListeners.add(listener)
@@ -207,7 +211,6 @@ function createHarness(options = {}) {
     draftWrites,
     registered,
     overlays,
-    focused,
     definition: registered[0],
     /** Text of the toast the overlay would render right now, or null. */
     toast() {
@@ -701,4 +704,32 @@ test('ignores a second press while a switch is in flight', async () => {
   await flush()
   assert.deepEqual(harness.commands, ['/plan'])
   assert.equal(harness.toast(), 'modePlan')
+})
+
+test('a bare edit draft is reserved and kept when falling back to /goal', async () => {
+  const harness = createHarness({ plan: { active: true, pending: false }, draft: 'edit' })
+  await harness.press()
+  harness.state.plan = { active: false, pending: false }
+  await harness.press()
+  assert.ok(harness.confirmation())
+  await harness.button('confirmCreate').props.onClick()
+  await flush()
+  assert.deepEqual(harness.commands, ['/plan off'])
+  assert.deepEqual(harness.draftWrites, [])
+  assert.equal(harness.toast(), 'goalReserved')
+  assert.equal(harness.confirmation(), null)
+})
+
+test('Escape passes to an open modal instead of cancelling the confirmation', async () => {
+  const harness = createHarness({ plan: { active: true, pending: false }, draft: 'ship it' })
+  await harness.press()
+  harness.state.plan = { active: false, pending: false }
+  await harness.press()
+  assert.ok(harness.confirmation())
+  harness.state.modalOpen = true
+  harness.escape()
+  await flush()
+  assert.ok(harness.confirmation())
+  assert.deepEqual(harness.draftWrites, [])
+  assert.deepEqual(harness.goalCreates, [])
 })
