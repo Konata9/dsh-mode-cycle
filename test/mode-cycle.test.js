@@ -238,7 +238,6 @@ test('passes the keystroke to dialogs, terminals, other inputs, menus and approv
     ['side conversation', { modal: null, region: 'editable', target: element({ composer: true, side: true }) }, {}],
     ['open menu', composer(), { menuOpen: true }],
     ['command adjudication', composer(), { phase: 'adjudicating' }],
-    ['claimed command', composer(), { phase: 'claimed' }],
     ['pending approval', composer(), { pending: new Map([['s1', { key: 'k', kind: 'approval', sessionId: 's1' }]]) }],
   ]
   for (const [name, context, options] of cases) {
@@ -320,6 +319,60 @@ test('plan -> goal with an empty draft fills /goal and focuses the composer', as
   assert.equal(harness.toast(), 'goalPrompt')
 })
 
+test('leaving the goal prompt for action clears the composer and does not go back to plan', async () => {
+  const harness = createHarness({ plan: { active: true, pending: false }, draft: '   ' })
+  await harness.press()
+  assert.equal(harness.toast(), 'goalPrompt')
+  harness.state.plan = { active: false, pending: false }
+  await harness.press()
+  assert.deepEqual(harness.commands, ['/plan off'])
+  assert.deepEqual(harness.draftWrites, ['/goal ', ''])
+  assert.equal(harness.toast(), 'modeAction')
+  await harness.press()
+  assert.deepEqual(harness.commands, ['/plan off', '/plan'])
+  assert.equal(harness.toast(), 'modePlan')
+})
+
+test('leaving the goal prompt clears an objective that was typed but not submitted', async () => {
+  const harness = createHarness({ plan: { active: true, pending: false }, draft: '' })
+  await harness.press()
+  harness.state.plan = { active: false, pending: false }
+  harness.state.draft = '/goal 修好登录'
+  await harness.press()
+  assert.deepEqual(harness.commands, ['/plan off'])
+  assert.deepEqual(harness.draftWrites, ['/goal ', ''])
+  assert.equal(harness.toast(), 'modeAction')
+})
+
+test('a claimed command line does not take the keystroke away from the cycle', async () => {
+  const harness = createHarness({ phase: 'claimed', draft: '/goal ' })
+  const resolution = await harness.press(composer())
+  assert.equal(resolution.status, 'handled')
+  assert.deepEqual(harness.draftWrites, [''])
+  assert.equal(harness.toast(), 'modeAction')
+})
+
+test('a bare /goal prompt left in the composer counts as goal mode without a stored flag', async () => {
+  const harness = createHarness({ draft: '/goal ' })
+  await harness.press()
+  assert.deepEqual(harness.commands, [])
+  assert.deepEqual(harness.draftWrites, [''])
+  assert.equal(harness.toast(), 'modeAction')
+})
+
+test('a goal that appears after a prompt is treated as a real goal, not as a prompt', async () => {
+  const harness = createHarness({ plan: { active: true, pending: false }, draft: '' })
+  await harness.press()
+  harness.state.plan = { active: false, pending: false }
+  harness.state.goal = activeGoal
+  harness.state.goalView = armedView
+  harness.state.draft = '/goal 修好登录'
+  await harness.press()
+  assert.deepEqual(harness.commands, ['/plan off', '/goal pause'])
+  assert.deepEqual(harness.draftWrites, ['/goal '])
+  assert.equal(harness.toast(), 'modeAction')
+})
+
 test('a draft that is only a slash-command token is never turned into a goal', async () => {
   for (const draft of ['/goal ', '/goal', '  /goal  ', '/目标', '/plan']) {
     const harness = createHarness({
@@ -333,6 +386,63 @@ test('a draft that is only a slash-command token is never turned into a goal', a
     assert.deepEqual(harness.draftWrites, [], draft)
     assert.equal(harness.toast(), 'goalPrompt', draft)
   }
+})
+
+test('a /goal command draft uses its objective, not the command token', async () => {
+  const harness = createHarness({
+    plan: { active: true, pending: false },
+    draft: '/goal 修好登录',
+    create: () => ({ ok: true, value: { ref: { id: 'g2', revision: 1 } } }),
+  })
+  await harness.press()
+  assert.deepEqual(harness.commands, ['/plan off'])
+  assert.deepEqual(harness.goalCreates, [{ objective: '修好登录' }])
+  assert.deepEqual(harness.draftWrites, [''])
+  assert.equal(harness.toast(), 'modeGoal')
+})
+
+test('a /目标 command draft also uses its objective', async () => {
+  const harness = createHarness({
+    plan: { active: true, pending: false },
+    draft: '/目标 修好登录',
+    create: () => ({ ok: true, value: { ref: { id: 'g2', revision: 1 } } }),
+  })
+  await harness.press()
+  assert.deepEqual(harness.goalCreates, [{ objective: '修好登录' }])
+})
+
+test('a /goal control command in the draft is not created as a goal', async () => {
+  const harness = createHarness({
+    plan: { active: true, pending: false },
+    draft: '/goal clear',
+    create: () => ({ ok: true, value: { ref: { id: 'g2', revision: 1 } } }),
+  })
+  await harness.press()
+  assert.deepEqual(harness.goalCreates, [])
+  assert.deepEqual(harness.draftWrites, [])
+  assert.equal(harness.toast(), 'goalPrompt')
+})
+
+test('entering goal clears a placeholder goal instead of resuming it', async () => {
+  const harness = createHarness({
+    plan: { active: true, pending: false },
+    goal: { goal: { id: 'g1', revision: 1, objective: '/goal', phase: 'paused', maxGoalRounds: 256 } },
+  })
+  await harness.press()
+  assert.deepEqual(harness.commands, ['/plan off', '/goal clear'])
+  assert.deepEqual(harness.draftWrites, ['/goal '])
+  assert.equal(harness.toast(), 'goalPrompt')
+})
+
+test('an armed placeholder goal is cleared before the goal prompt', async () => {
+  const harness = createHarness({
+    plan: { active: true, pending: false },
+    goal: { goal: { id: 'g1', revision: 1, objective: '', phase: 'active', maxGoalRounds: 256 } },
+    goalView: { id: 'g1', revision: 1, phase: 'active', activation: 'armed' },
+  })
+  await harness.press()
+  assert.deepEqual(harness.commands, ['/plan off', '/goal clear'])
+  assert.equal(harness.toast(), 'goalPrompt')
 })
 
 test('leaving a goal without an objective clears it instead of pausing', async () => {

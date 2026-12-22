@@ -37,6 +37,7 @@ window.__ModuleLoader__.load({
         busy: 'Switching mode…',
         failed: 'Mode switch failed',
         createFailed: 'Could not create the goal',
+        clearFailed: 'Could not clear the composer',
       },
       zh: {
         command: '切换 行动 / 计划 / 目标 模式',
@@ -52,6 +53,7 @@ window.__ModuleLoader__.load({
         busy: '正在切换模式…',
         failed: '模式切换失败',
         createFailed: '创建目标失败',
+        clearFailed: '无法清空输入框',
       },
     }
 
@@ -89,10 +91,16 @@ window.__ModuleLoader__.load({
       return plan.pending ? !plan.active : plan.active
     }
 
-    /** The mode on screen: plan wins, then an armed active goal, then plain action. */
-    function modeOf(planActive, goal) {
+    /**
+     * The mode on screen: plan wins, then an armed active goal or a goal prompt awaiting an objective,
+     * then plain action.
+     * @param planActive - effective plan state.
+     * @param goal - current goal snapshot, if any.
+     * @param promptPending - the user is being asked for a goal objective in the composer.
+     */
+    function modeOf(planActive, goal, promptPending) {
       if (planActive) return 'plan'
-      if (goal && goal.phase === 'active' && goal.activation === 'armed') return 'goal'
+      if (isArmed(goal) || promptPending) return 'goal'
       return 'action'
     }
 
@@ -115,6 +123,32 @@ window.__ModuleLoader__.load({
       if (typeof text !== 'string') return false
       const trimmed = text.trim()
       return trimmed.length > 0 && !/^\/\S+$/u.test(trimmed)
+    }
+
+    /** The goal command token at the start of a composer draft, in either supported spelling. */
+    const GOAL_COMMAND = /^\/(?:goal|目标)(?=\s|$)/iu
+
+    /**
+     * The objective a composer draft carries: a leading `/goal` or `/目标` command token is the way
+     * the composer submits the goal command, so it is not part of the objective.
+     * @param text - composer draft.
+     * @returns the objective text without the command token.
+     */
+    function objectiveOf(text) {
+      if (typeof text !== 'string') return ''
+      const trimmed = text.trim()
+      return GOAL_COMMAND.test(trimmed) ? trimmed.replace(GOAL_COMMAND, '').trim() : trimmed
+    }
+
+    /**
+     * Whether a draft is a goal command line that names no objective: bare `/goal`, or a control
+     * verb the goal command would interpret (`/goal clear`, `/goal edit …`, ...).
+     * @param text - composer draft.
+     */
+    function isGoalPromptText(text) {
+      if (typeof text !== 'string' || !GOAL_COMMAND.test(text.trim())) return false
+      const rest = objectiveOf(text)
+      return rest.length === 0 || collidesWithGoalGrammar(rest)
     }
 
     /** Whether a goal is running unattended right now. */
@@ -164,6 +198,8 @@ window.__ModuleLoader__.load({
         const t = ctx.locale.bind(namespace)
         const toasts = createToastStore()
         const inFlight = new Set()
+        /** Sessions whose goal mode is only the prompt for an objective; no goal exists yet. */
+        const goalPrompts = new Set()
 
         ctx.effect(() => ctx.locale.register(namespace, dictionaries), 'mode-cycle: dictionaries')
 
@@ -221,7 +257,7 @@ window.__ModuleLoader__.load({
           if (sessionId === undefined) return false
           if (ctx.uiSession.pendingInteractions.getSnapshot().get(sessionId) !== undefined) return true
           const input = inputOf(sessionId)
-          if (input && (input.state.phase === 'adjudicating' || input.state.phase === 'claimed')) return true
+          if (input && input.state.phase === 'adjudicating') return true
           return typeof document !== 'undefined' && document.querySelector(OPEN_MENU) !== null
         }
 
@@ -303,23 +339,33 @@ window.__ModuleLoader__.load({
 
         /** Enter goal mode: resume an unfinished goal, or create one from the draft, or ask for an objective. */
         const enterGoal = async (sessionId, state) => {
-          const goal = state.goal
+          let goal = state.goal
+          if (goal && goal.phase !== 'complete' && !isObjective(goal.objective)) {
+            // A placeholder goal has nothing to resume: remove it instead of running it again.
+            const cleared = await runCommand(sessionId, '/goal clear')
+            if (!cleared.ok) return cleared
+            goal = undefined
+          }
           if (goal && goal.phase !== 'complete') {
+            goalPrompts.delete(sessionId)
             if (isArmed(goal)) return { ok: true, text: t('modeGoal') }
             const resumed = await runCommand(sessionId, '/goal resume')
             return resumed.ok ? { ok: true, text: t('modeGoal') } : resumed
           }
           const draft = state.input && typeof state.input.state.draft === 'string' ? state.input.state.draft.trim() : ''
-          if (!isObjective(draft)) {
+          const objective = objectiveOf(draft)
+          if (isGoalPromptText(draft) || !isObjective(objective)) {
             // An empty draft gets the `/goal ` prompt; a draft that is already a bare command token is left as it is.
-            if (draft.length === 0 && !writeDraft(state.input, '/goal ')) {
-              return { ok: false, reason: t('goalNeedsDraft') }
+            if (draft.length === 0) {
+              if (!writeDraft(state.input, '/goal ')) return { ok: false, reason: t('goalNeedsDraft') }
             }
+            goalPrompts.add(sessionId)
             focusComposer()
             return { ok: true, text: t('goalPrompt') }
           }
-          const created = await createGoal(sessionId, draft)
+          const created = await createGoal(sessionId, objective)
           if (!created.ok) return created
+          goalPrompts.delete(sessionId)
           writeDraft(state.input, '')
           return { ok: true, text: t('modeGoal') }
         }
@@ -337,12 +383,16 @@ window.__ModuleLoader__.load({
               toasts.push(state.reason, 'error')
               return
             }
-            const target = nextMode(modeOf(state.plan, state.goal))
+            if (state.goal !== undefined) goalPrompts.delete(sessionId)
+            const draft = state.input && typeof state.input.state.draft === 'string' ? state.input.state.draft : ''
+            const promptPending = goalPrompts.has(sessionId) || (state.goal === undefined && isGoalPromptText(draft))
+            const target = nextMode(modeOf(state.plan, state.goal, promptPending))
             let outcome
             if (target === 'plan') {
               // A goal whose activation read failed may still be armed; plan mode keeps one mode at a time.
               const left = await leaveGoal(sessionId, state.goal)
               const entered = left.ok ? await runCommand(sessionId, '/plan') : left
+              if (entered.ok) goalPrompts.delete(sessionId)
               outcome = entered.ok ? { text: t('modePlan') } : { text: entered.reason, tone: 'error' }
             } else if (target === 'goal') {
               const left = await leavePlan(sessionId, state.plan)
@@ -351,8 +401,19 @@ window.__ModuleLoader__.load({
             } else {
               const left = await leavePlan(sessionId, state.plan)
               const gone = left.ok ? await leaveGoal(sessionId, state.goal) : left
-              if (!gone.ok) outcome = { text: gone.reason, tone: 'error' }
-              else outcome = { text: gone.cleared ? t('modeActionCleared') : t('modeAction') }
+              if (!gone.ok) {
+                outcome = { text: gone.reason, tone: 'error' }
+              } else if (promptPending) {
+                // Leaving the objective prompt must not leave a `/goal` line that could run Goal again.
+                if (!writeDraft(state.input, '')) {
+                  outcome = { text: t('clearFailed'), tone: 'error' }
+                } else {
+                  goalPrompts.delete(sessionId)
+                  outcome = { text: t('modeAction') }
+                }
+              } else {
+                outcome = { text: gone.cleared ? t('modeActionCleared') : t('modeAction') }
+              }
             }
             toasts.push(outcome.text, outcome.tone)
           } finally {

@@ -37,6 +37,14 @@ DSH's plan badge above the composer and its goal bar keep showing the state; a s
 
 A draft that is only a slash-command token (such as the `/goal` the plugin wrote itself) is not an
 objective and is never created as a goal.
+A draft starting with `/goal ` or `/目标 ` uses only the text after it as the objective; a control
+command such as `/goal clear` is never created as a goal. If a goal already exists but its objective
+is blank or only a placeholder such as `/goal`, entering goal clears it with `/goal clear` first and
+then asks for an objective, instead of resuming it with `/goal resume`.
+
+While the goal objective is still being awaited, another `⇧Tab` returns to **action** and clears the
+`/goal` prompt or unsubmitted `/goal …` command left in the composer, so no text remains that could
+trigger Goal again on the next Enter.
 
 A created goal starts continuing immediately, which is how DSH goals work; no extra Enter is
 needed after `⇧Tab`.
@@ -62,6 +70,9 @@ default key, and can be bound to any combination DSH allows.
 - The composer's slash, completion or mention menu is open, or a command line is being adjudicated.
 - The session has a pending approval, plan review or question.
 - No session is selected (a notice says "Select a session first").
+
+A claimed slash command in the composer (such as the `/goal ` the plugin writes) does not take
+`⇧Tab` away, so the key still leaves the objective prompt.
 
 A press during a switch is ignored with a "Switching mode…" notice.
 
@@ -105,6 +116,8 @@ Open **Settings → General → Edit shortcuts** (or `⌘/Ctrl+/`), find
 - Whether a goal is continuing is process-local and absent from the session projection, so the
   plugin reads it from the Host on every press. A session that is not open yet (a blank session)
   cannot answer, and an unknown state counts as "not continuing".
+- The "waiting for an objective" marker lives in the plugin's memory per session; after a page
+  reload it is recognized from a bare `/goal` draft left in the composer.
 - A draft that is exactly `clear`, `pause` or `resume`, or starts with `edit `, would be read by
   `/goal` as a control verb. When the Host exposes no create endpoint, the plugin refuses such a
   draft and asks you to rephrase it.
