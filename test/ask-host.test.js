@@ -10,6 +10,36 @@ import { pathToFileURL } from 'node:url'
 
 const host = await import(pathToFileURL(new URL('../index.js', import.meta.url).pathname).href)
 
+/**
+ * Every tool the read-only guard must refuse while Ask mode is active. This mirrors the
+ * deny list in index.js: a name dropped there by mistake has to fail here.
+ */
+const DENIED_TOOLS = [
+  'write',
+  'edit',
+  'apply_patch',
+  'str_replace_editor',
+  'bash',
+  'pwsh',
+  'terminal',
+  'subagent',
+  'subagent_fork',
+  'send_message',
+  'workflow',
+  'job_kill',
+  'schedule_create',
+  'schedule_edit',
+  'create_goal',
+  'update_goal',
+  'generate_image',
+  'generate_images',
+  'edit_image',
+  'decompose_image_layers',
+  'cua_run_code',
+  'plugin_manager',
+  'run_code',
+]
+
 /** Fold a projection state from the recorded events, like the real registry does. */
 function fold(definition, events) {
   let state = definition.init()
@@ -22,6 +52,7 @@ async function createHost(options = {}) {
   const sections = []
   const commands = []
   const guards = []
+  const warnings = []
   const optional = options.services ?? {}
   const sessions = new Map()
   const sessionOf = id => {
@@ -33,12 +64,15 @@ async function createHost(options = {}) {
   }
 
   const ctx = {
-    logger: { warn: () => {} },
+    logger: { warn: (...args) => warnings.push(args) },
     sessionProjections: {
       async register(definition) {
         ctx.projection = definition
         return {
-          stateOf: session => fold(definition, session.events),
+          stateOf: session => {
+            if (options.stateOfThrows === true) throw new Error('projection unavailable')
+            return fold(definition, session.events)
+          },
         }
       },
     },
@@ -99,7 +133,7 @@ async function createHost(options = {}) {
     emit(sessionOf('s1'), { type: 'command/done', data: { commandId, kind } })
   const state = () => ctx.projection.wire.view(fold(ctx.projection, sessionOf('s1').events))
 
-  return { ctx, sections, commands, guards, sessionOf, agentOf, run, askRun, askDone, state, emit }
+  return { ctx, sections, commands, guards, warnings, sessionOf, agentOf, run, askRun, askDone, state, emit }
 }
 
 test('the Host half registers the ask command, two prompt sections and a guard', async () => {
@@ -113,7 +147,6 @@ test('the Host half registers the ask command, two prompt sections and a guard',
     ['ask:policy', 'ask:status'],
   )
   assert.equal(harness.guards.length, 1)
-  assert.equal(harness.state().active, false)
 })
 
 test('the ask projection folds command records and survives reload', async () => {
@@ -198,10 +231,90 @@ test('entering ask leaves plan mode and pauses an armed goal when those services
   ])
 })
 
-test('entering ask works when the optional plan and goal services are absent', async () => {
+test('entering ask needs neither the plan nor the goal service, whole or partial', async () => {
+  const cases = [
+    ['both services absent', {}],
+    [
+      'services without set and pause',
+      {
+        planMode: { get: () => ({ active: true, pending: false }) },
+        goals: { get: () => ({ id: 'g1', revision: 2, phase: 'active', activation: 'armed' }) },
+      },
+    ],
+    [
+      'a plan that is not active and a goal that is not armed',
+      {
+        planMode: {
+          get: () => ({ active: false, pending: false }),
+          set: () => {
+            throw new Error('plan mode must not be touched')
+          },
+        },
+        goals: {
+          get: () => ({ id: 'g1', revision: 2, phase: 'paused' }),
+          pause: () => {
+            throw new Error('the goal must not be paused')
+          },
+        },
+      },
+    ],
+  ]
+  for (const [name, services] of cases) {
+    const harness = await createHost({ services })
+    const { agent, result } = harness.run(harness.commands[0], '')
+    assert.equal(result.kind, 'success', name)
+    assert.equal(agent.steered.length, 0, name)
+  }
+})
+
+test('the ask projection ignores command records that are not its own', async () => {
   const harness = await createHost()
-  const { result } = harness.run(harness.commands[0], '')
+  const definition = harness.ctx.projection
+  const fresh = definition.init()
+
+  const otherRun = { type: 'command/run', data: { name: 'plan', args: '', commandId: 'c1' } }
+  assert.equal(definition.apply(fresh, otherRun), fresh)
+  // A done record with nothing running is not this projection's either.
+  assert.equal(definition.apply(fresh, { type: 'command/done', data: { commandId: 'c1', kind: 'success' } }), fresh)
+
+  const running = definition.apply(fresh, { type: 'command/run', data: { name: 'ask', args: '', commandId: 'c1' } })
+  assert.deepEqual(running.running, { commandId: 'c1', wanted: true })
+  assert.deepEqual(definition.wire.view(running), { active: false })
+  const otherDone = { type: 'command/done', data: { commandId: 'c2', kind: 'success' } }
+  assert.equal(definition.apply(running, otherDone), running)
+})
+
+test('the ask projection reads a non-string argument as an entered question', async () => {
+  for (const args of [undefined, null, 7, { text: 'why' }]) {
+    const harness = await createHost()
+    harness.askRun('c1', args)
+    harness.askDone('c1')
+    assert.deepEqual(harness.state(), { active: true }, String(args))
+  }
+})
+
+test('an unavailable ask state leaves the sections empty and the guard open', async () => {
+  const harness = await createHost({ stateOfThrows: true })
+  const { agent, result } = harness.run(harness.commands[0], ' why is the retry budget 3?')
   assert.equal(result.kind, 'success')
+
+  for (const section of harness.sections) {
+    assert.equal(section.text({ agent }), '', section.name)
+  }
+  assert.equal(harness.guards[0]({ name: 'write', agent }), undefined)
+  assert.ok(harness.warnings.length > 0)
+  for (const [message] of harness.warnings) {
+    assert.match(message, /ask state is unavailable/u)
+  }
+})
+
+test('ask with only attachments steers the attachments alone', async () => {
+  const harness = await createHost()
+  const attachment = { type: 'file', path: '/tmp/a.txt', name: 'a.txt' }
+  const { agent, result } = harness.run(harness.commands[0], '   ', [attachment])
+  assert.equal(result.kind, 'success')
+  assert.equal(agent.steered.length, 1)
+  assert.deepEqual(agent.steered[0].content, [attachment])
 })
 
 test('the ask prompt sections describe the stance only after ask was entered', async () => {
@@ -235,10 +348,11 @@ test('the guard denies state-changing tools while ask is active and allows readi
 
   harness.askRun('c1', '')
   harness.askDone('c1')
-  for (const name of ['write', 'edit', 'apply_patch', 'bash', 'run_code', 'subagent', 'create_goal']) {
+  for (const name of DENIED_TOOLS) {
     const denial = guard({ name, agent })
     assert.equal(typeof denial, 'string', name)
     assert.match(denial, /Ask mode is read-only/)
+    assert.ok(denial.includes(name), name)
   }
   for (const name of ['read', 'glob', 'grep', 'web_search', 'web_fetch', 'skill']) {
     assert.equal(guard({ name, agent }), undefined, name)

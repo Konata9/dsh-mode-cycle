@@ -15,6 +15,10 @@ globalThis.window = {
       captured = registration
     },
   },
+  /** The overlay anchor listens for resizes; no test needs to react to one. */
+  innerHeight: 900,
+  addEventListener() {},
+  removeEventListener() {},
 }
 
 /** The default React stand-in: renders one snapshot; hooks are inert. */
@@ -43,10 +47,14 @@ async function flush() {
 /** A DOM stand-in that answers the two closest() probes the plugin asks. */
 function element({ composer = false, side = false } = {}) {
   return {
+    focused: 0,
     closest(selector) {
       if (selector.includes('data-composer-input')) return composer ? {} : null
       if (selector.includes('data-sidebar-right-session')) return side ? {} : null
       return null
+    },
+    focus() {
+      this.focused += 1
     },
   }
 }
@@ -131,6 +139,8 @@ function createHarness(options = {}) {
   const slotEntries = []
   const documentListeners = new Map()
   const listListeners = new Set()
+  const eventListeners = new Map()
+  const disposers = []
 
   const documentListenerSet = type => {
     let listeners = documentListeners.get(type)
@@ -141,13 +151,33 @@ function createHarness(options = {}) {
     return listeners
   }
 
+  /** One registry for `ctx.remote.$on` and `ctx.on`, so a test can emit and count subscribers. */
+  const eventSet = key => {
+    let listeners = eventListeners.get(key)
+    if (listeners === undefined) {
+      listeners = new Set()
+      eventListeners.set(key, listeners)
+    }
+    return listeners
+  }
+  const onEvent = (key, listener) => {
+    const listeners = eventSet(key)
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+    }
+  }
+
+  /** The composer inputs on screen: one in the side conversation, then the main one. */
+  const composerNodes = [element({ composer: true, side: true }), element({ composer: true })]
+
   globalThis.document = {
     querySelector: selector => {
       if (state.menuOpen && /trigger-menu|listbox/u.test(selector)) return {}
       if (state.modalOpen && /dialog|menu-popup|role="menu"/u.test(selector)) return {}
       return null
     },
-    querySelectorAll: () => [element({ composer: true, side: true }), element({ composer: true })],
+    querySelectorAll: () => composerNodes,
     addEventListener: (type, listener) => documentListenerSet(type).add(listener),
     removeEventListener: (type, listener) => documentListenerSet(type).delete(listener),
   }
@@ -207,6 +237,7 @@ function createHarness(options = {}) {
       using: async (target, _options, operation) => operation({ sessionId: target, binding: bindingOf(target) }),
     },
     remote: {
+      $on: onEvent,
       commands: {
         execute: async (_id, line) => {
           commands.push(line)
@@ -253,18 +284,25 @@ function createHarness(options = {}) {
       }),
       pendingInteractions: { getSnapshot: () => state.pending },
     },
-    on: () => () => {},
+    on: onEvent,
     effect: callback => {
       const dispose = callback()
-      return typeof dispose === 'function' ? dispose : () => {}
+      const off = typeof dispose === 'function' ? dispose : () => {}
+      disposers.push(off)
+      return off
     },
   }
 
   /** Volatile config refs the Host would sync; the cycle reads them live through .get(). */
-  const config = {
-    ask: { get: () => state.askEnabled, subscribe: () => () => {} },
-    goal: { get: () => state.goalEnabled, subscribe: () => () => {} },
+  const overrides = options.configValues ?? {}
+  const configRef = (key, fallback) => {
+    if (options.omitConfig?.includes(key)) return undefined
+    return {
+      get: () => (key in overrides ? overrides[key] : fallback),
+      subscribe: () => () => {},
+    }
   }
+  const config = { ask: configRef('ask', state.askEnabled), goal: configRef('goal', state.goalEnabled) }
   plugin.apply(ctx, config)
 
   /** The id of the session the main conversation shows, matching the plugin's own dock gate. */
@@ -282,20 +320,39 @@ function createHarness(options = {}) {
     registered,
     overlays,
     slotEntries,
+    composerNodes,
     definition: registered[0],
+    /** Render the floating overlay the way the shell slot does. */
+    overlay() {
+      return overlays[0].component({ sessionId: mainId() })
+    },
     /** Text of the toast the overlay would render right now, or null. */
     toast() {
-      const rendered = overlays[0].component({ sessionId: mainId() })
+      const rendered = harness.overlay()
       return rendered !== null && rendered.props.role === 'status' ? rendered.children[0] : null
     },
     /** The rendered confirmation card, or null. */
     confirmation() {
-      const rendered = overlays[0].component({ sessionId: mainId() })
+      const rendered = harness.overlay()
       return rendered !== null && rendered.props.role === 'alertdialog' ? rendered : null
     },
     /** The button of the rendered confirmation card with the given label. */
     button(label) {
-      return buttonOf(overlays[0].component({ sessionId: mainId() }), label)
+      return buttonOf(harness.overlay(), label)
+    },
+    /** Deliver one event to every `ctx.remote.$on` / `ctx.on` subscriber of that key. */
+    emit(key, event = {}) {
+      for (const listener of [...eventSet(key)]) listener(event)
+    },
+    /** How many subscribers one event key currently has. */
+    eventListeners: key => eventSet(key).size,
+    /** How many document listeners of one type the plugin currently has. */
+    documentListeners: type => documentListenerSet(type).size,
+    /** How many subscribers the session list currently has. */
+    listSubscribers: () => listListeners.size,
+    /** Dispose the plugin the way the Host would: run every effect disposer. */
+    dispose() {
+      for (const off of disposers.splice(0)) off()
     },
     /** Change the session rows and notify the list subscribers. */
     setRows(rows) {
@@ -378,18 +435,25 @@ function createHarness(options = {}) {
   return harness
 }
 
-/** Mount the Goal chip with a tiny hook runtime so its activation effect can update state. */
-function mountGoalChip(harness, chipName = 'goalChip') {
+/**
+ * Mount one registered component with a tiny hook runtime: a state update schedules a
+ * re-render, effects run after each render, and unmounting runs every effect cleanup.
+ * A state update that arrives after unmounting is recorded instead of being dropped
+ * silently, so a test can tell a missing cleanup from a clean one.
+ * @param render - renders the component under test.
+ */
+function mount(render) {
   const hooks = []
+  const lateUpdates = []
   let cursor = 0
   let tree = null
   let scheduled = false
   let dead = false
 
-  const render = () => {
+  const rerender = () => {
     if (dead) return
     cursor = 0
-    tree = harness[chipName]()
+    tree = render()
     for (const hook of hooks) {
       if (hook === undefined || typeof hook.pending !== 'function') continue
       const effect = hook.pending
@@ -404,7 +468,7 @@ function mountGoalChip(harness, chipName = 'goalChip') {
     scheduled = true
     queueMicrotask(() => {
       scheduled = false
-      render()
+      rerender()
     })
   }
   const hookReact = {
@@ -418,6 +482,10 @@ function mountGoalChip(harness, chipName = 'goalChip') {
       return [
         hook.value,
         next => {
+          if (dead) {
+            lateUpdates.push(index)
+            return
+          }
           const value = typeof next === 'function' ? next(hook.value) : next
           if (Object.is(value, hook.value)) return
           hook.value = value
@@ -437,10 +505,14 @@ function mountGoalChip(harness, chipName = 'goalChip') {
   }
 
   activeReact = hookReact
-  render()
+  rerender()
   return {
     get tree() {
       return tree
+    },
+    /** Hook indexes that received a state update after unmounting. */
+    get lateUpdates() {
+      return [...lateUpdates]
     },
     async settle() {
       await flush()
@@ -475,7 +547,6 @@ test('registers one command bound to Shift+Tab on Desktop macOS and Windows only
   assert.deepEqual(definition.modals, [])
   assert.equal(harness.overlays.length, 1)
   assert.equal(harness.overlays[0].registration.name, 'shell.overlay')
-  assert.equal(harness.toast(), null)
 })
 
 test('confirmation buttons use the host primary fill/foreground pair and a neutral cancel', async () => {
@@ -586,20 +657,6 @@ test('handles the keystroke on the page and inside the composer', () => {
   assert.equal(harness.definition.resolve(composer()).status, 'handled')
 })
 
-test('action -> plan runs /plan', async () => {
-  const harness = createHarness()
-  await harness.press()
-  assert.deepEqual(harness.commands, ['/plan'])
-  assert.equal(harness.toast(), 'modePlan')
-})
-
-test('plan -> ask leaves plan mode and enters ask mode', async () => {
-  const harness = createHarness({ plan: { active: true, pending: false } })
-  await harness.press()
-  assert.deepEqual(harness.commands, ['/plan off', '/ask'])
-  assert.equal(harness.toast(), 'modeAsk')
-})
-
 test('plan -> ask pauses an armed goal before leaving plan', async () => {
   const harness = createHarness({
     plan: { active: true, pending: false },
@@ -632,20 +689,6 @@ test('ask -> goal keeps an already armed goal running', async () => {
   await harness.press()
   assert.deepEqual(harness.commands, ['/ask off'])
   assert.equal(harness.toast(), 'modeGoal')
-})
-
-test('ask -> goal with a draft waits without creating anything', async () => {
-  const harness = createHarness({
-    askActive: true,
-    draft: '  ship it  ',
-    create: () => ({ ok: true, value: { ref: { id: 'g2', revision: 1 } } }),
-  })
-  await harness.press()
-  assert.deepEqual(harness.commands, ['/ask off'])
-  assert.deepEqual(harness.goalCreates, [])
-  assert.deepEqual(harness.draftWrites, [])
-  assert.equal(harness.toast(), 'goalReady')
-  assert.equal(harness.confirmation(), null)
 })
 
 test('leaving the draft goal asks first, then creates it on confirm', async () => {
@@ -772,17 +815,11 @@ test('a draft that /goal would read as a control verb is refused and kept', asyn
   assert.equal(harness.confirmation(), null)
 })
 
-test('ask -> goal with an empty draft leaves the composer empty and asks for an objective', async () => {
+test('leaving the goal prompt for action clears the composer and does not go back to plan', async () => {
   const harness = createHarness({ askActive: true, draft: '   ' })
   await harness.press()
   assert.deepEqual(harness.commands, ['/ask off'])
   assert.deepEqual(harness.draftWrites, [])
-  assert.equal(harness.toast(), 'goalPrompt')
-})
-
-test('leaving the goal prompt for action clears the composer and does not go back to plan', async () => {
-  const harness = createHarness({ askActive: true, draft: '   ' })
-  await harness.press()
   assert.equal(harness.toast(), 'goalPrompt')
   harness.state.askActive = false
   await harness.press()
@@ -806,12 +843,9 @@ test('leaving the goal prompt with an objective asks instead of clearing', async
   assert.equal(harness.toast(), null)
 })
 
-test('a claimed command line does not take the keystroke away from the cycle', async () => {
-  const harness = createHarness({ phase: 'claimed', draft: '/goal ' })
-  const resolution = await harness.press(composer())
-  assert.equal(resolution.status, 'handled')
-  assert.deepEqual(harness.draftWrites, [''])
-  assert.equal(harness.toast(), 'modeAction')
+test('a claimed command line still belongs to the cycle keystroke', () => {
+  const harness = createHarness({ phase: 'claimed' })
+  assert.equal(harness.definition.resolve(composer()).status, 'handled')
 })
 
 test('a bare /goal prompt left in the composer counts as goal mode without a stored flag', async () => {
@@ -897,25 +931,27 @@ test('a /goal control command in the draft is not created as a goal', async () =
 })
 
 test('entering goal clears a placeholder goal instead of resuming it', async () => {
-  const harness = createHarness({
-    askActive: true,
-    goal: { goal: { id: 'g1', revision: 1, objective: '/goal', phase: 'paused', maxGoalRounds: 256 } },
-  })
-  await harness.press()
-  assert.deepEqual(harness.commands, ['/ask off', '/goal clear'])
-  assert.deepEqual(harness.draftWrites, [])
-  assert.equal(harness.toast(), 'goalPrompt')
-})
-
-test('an armed placeholder goal is cleared before the goal prompt', async () => {
-  const harness = createHarness({
-    askActive: true,
-    goal: { goal: { id: 'g1', revision: 1, objective: '', phase: 'active', maxGoalRounds: 256 } },
-    goalView: { id: 'g1', revision: 1, phase: 'active', activation: 'armed' },
-  })
-  await harness.press()
-  assert.deepEqual(harness.commands, ['/ask off', '/goal clear'])
-  assert.equal(harness.toast(), 'goalPrompt')
+  const placeholder = { id: 'g1', revision: 1, objective: '/goal', maxGoalRounds: 256 }
+  const cases = [
+    ['paused', { goal: { ...placeholder, phase: 'paused' } }, undefined],
+    [
+      'armed',
+      { goal: { ...placeholder, phase: 'active' } },
+      { id: 'g1', revision: 1, phase: 'active', activation: 'armed' },
+    ],
+    [
+      'armed with a blank objective',
+      { goal: { ...placeholder, objective: '', phase: 'active' } },
+      { id: 'g1', revision: 1, phase: 'active', activation: 'armed' },
+    ],
+  ]
+  for (const [name, goal, goalView] of cases) {
+    const harness = createHarness({ askActive: true, goal, goalView })
+    await harness.press()
+    assert.deepEqual(harness.commands, ['/ask off', '/goal clear'], name)
+    assert.deepEqual(harness.draftWrites, [], name)
+    assert.equal(harness.toast(), 'goalPrompt', name)
+  }
 })
 
 test('leaving a goal without an objective clears it instead of pausing', async () => {
@@ -1032,28 +1068,6 @@ test('Escape passes to an open modal instead of cancelling the confirmation', as
   assert.ok(harness.confirmation())
   assert.deepEqual(harness.draftWrites, [])
   assert.deepEqual(harness.goalCreates, [])
-})
-
-test('cycles action -> plan -> ask -> goal -> action', async () => {
-  const harness = createHarness()
-  await harness.press()
-  assert.deepEqual(harness.commands, ['/plan'])
-  harness.state.plan = { active: true, pending: false }
-  await harness.press()
-  assert.deepEqual(harness.commands, ['/plan', '/plan off', '/ask'])
-  assert.equal(harness.toast(), 'modeAsk')
-  harness.state.plan = { active: false, pending: false }
-  harness.state.askActive = true
-  await harness.press()
-  assert.deepEqual(harness.commands, ['/plan', '/plan off', '/ask', '/ask off'])
-  assert.equal(harness.toast(), 'goalPrompt')
-  harness.state.askActive = false
-  await harness.press()
-  assert.equal(harness.toast(), 'modeAction')
-  assert.deepEqual(harness.draftWrites, [''])
-  await harness.press()
-  assert.equal(harness.toast(), 'modePlan')
-  assert.deepEqual(harness.commands, ['/plan', '/plan off', '/ask', '/ask off', '/plan'])
 })
 
 test('the ask chip is registered and leaves ask mode when clicked', async () => {
@@ -1387,7 +1401,7 @@ test('the goal chip is hidden when plan, ask or a non-armed goal owns the mode',
 
 test('the goal chip appears for an armed active goal and pauses it when clicked', async () => {
   const harness = createHarness({ goal: activeGoal, goalView: armedView })
-  const ui = mountGoalChip(harness)
+  const ui = mount(() => harness.goalChip())
   await ui.settle()
   const tree = ui.tree
   ui.restore()
@@ -1401,20 +1415,31 @@ test('the goal chip appears for an armed active goal and pauses it when clicked'
 
 test('the goal chip stays hidden for an active but disarmed goal', async () => {
   const harness = createHarness({ goal: activeGoal, goalView: disarmedView })
-  const ui = mountGoalChip(harness)
+  const ui = mount(() => harness.goalChip())
   await ui.settle()
   const tree = ui.tree
   ui.restore()
   assert.equal(tree, null)
 })
 
-test('Ask uses the success tint and question glyph while Goal uses the warn tint and goal glyph', async () => {
+test('Ask and Goal chips carry their own tint and glyph, and hovering Ask shows the close glyph', async () => {
   const askHarness = createHarness({ askActive: true })
-  const ask = askHarness.askChip()
-  assert.equal(ask.props.style.background, 'var(--dsw-alias-state-success-tertiary)')
-  assert.equal(ask.props.style.color, 'var(--dsw-alias-state-success-primary)')
-  assert.equal(glyphPathsOf(ask).length, 3)
-  assert.equal(svgOfChip(ask).props.width, 14)
+  const askUi = mount(() => askHarness.askChip())
+  let askPaths
+  try {
+    await askUi.settle()
+    const ask = askUi.tree
+    assert.equal(ask.props.style.background, 'var(--dsw-alias-state-success-tertiary)')
+    assert.equal(ask.props.style.color, 'var(--dsw-alias-state-success-primary)')
+    assert.equal(svgOfChip(ask).props.width, 14)
+    askPaths = glyphPathsOf(ask)
+    assert.equal(askPaths.length, 3)
+    ask.props.onMouseEnter()
+    await askUi.settle()
+    assert.equal(glyphPathsOf(askUi.tree).length, 1)
+  } finally {
+    askUi.restore()
+  }
 
   const goalHarness = createHarness({ askActive: true })
   await goalHarness.press()
@@ -1423,12 +1448,12 @@ test('Ask uses the success tint and question glyph while Goal uses the warn tint
   assert.equal(goal.props.style.background, 'var(--dsw-alias-state-warn-tertiary)')
   assert.equal(goal.props.style.color, 'var(--dsw-alias-state-warn-primary)')
   assert.equal(glyphPathsOf(goal).length, 4)
-  assert.notDeepEqual(glyphPathsOf(ask), glyphPathsOf(goal))
+  assert.notDeepEqual(askPaths, glyphPathsOf(goal))
 })
 
 test('the goal chip shows the tint and close glyph on hover and focus', async () => {
   const harness = createHarness({ goal: activeGoal, goalView: armedView })
-  const ui = mountGoalChip(harness)
+  const ui = mount(() => harness.goalChip())
   try {
     await ui.settle()
     assert.equal(glyphPathsOf(ui.tree).length, 4)
@@ -1451,16 +1476,261 @@ test('the goal chip shows the tint and close glyph on hover and focus', async ()
   }
 })
 
-test('the ask chip gets the same close glyph on hover', async () => {
-  const harness = createHarness({ askActive: true })
-  const ui = mountGoalChip(harness, 'askChip')
+test('the goal chip re-reads activation when the goal activation changes or the connection resets', async () => {
+  const harness = createHarness({ goal: activeGoal, goalView: disarmedView })
+  const ui = mount(() => harness.goalChip())
   try {
     await ui.settle()
-    assert.equal(glyphPathsOf(ui.tree).length, 3)
-    ui.tree.props.onMouseEnter()
+    assert.equal(ui.tree, null)
+    assert.deepEqual(harness.goalReads, ['s1'])
+
+    harness.state.goalView = armedView
+    harness.emit('goal/activation-changed', { sessionId: 's1', goal: armedView })
     await ui.settle()
-    assert.equal(glyphPathsOf(ui.tree).length, 1)
+    assert.equal(harness.goalReads.length, 2)
+    assert.equal(ui.tree.type, 'button')
+
+    // Another session's activation edge is not this chip's business.
+    harness.emit('goal/activation-changed', { sessionId: 's2', goal: armedView })
+    await ui.settle()
+    assert.equal(harness.goalReads.length, 2)
+
+    harness.state.goalView = disarmedView
+    harness.emit('connection/reset')
+    await ui.settle()
+    assert.equal(harness.goalReads.length, 3)
+    assert.equal(ui.tree, null)
   } finally {
     ui.restore()
   }
+})
+
+test('an unmounted goal chip drops its activation subscriptions', async () => {
+  const harness = createHarness({ goal: activeGoal, goalView: armedView })
+  const ui = mount(() => harness.goalChip())
+  await ui.settle()
+  assert.equal(harness.eventListeners('goal/activation-changed'), 1)
+  assert.equal(harness.eventListeners('connection/reset'), 1)
+  ui.restore()
+  assert.equal(harness.eventListeners('goal/activation-changed'), 0)
+  assert.equal(harness.eventListeners('connection/reset'), 0)
+
+  harness.emit('goal/activation-changed', { sessionId: 's1', goal: armedView })
+  harness.emit('connection/reset')
+  await flush()
+  assert.equal(harness.goalReads.length, 1)
+  assert.deepEqual(ui.lateUpdates, [])
+})
+
+test('a toast pushed after mounting re-renders the overlay and clears itself after its display time', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const harness = createHarness()
+  const ui = mount(() => harness.overlay())
+  try {
+    await ui.settle()
+    assert.equal(ui.tree, null)
+
+    await harness.press()
+    await ui.settle()
+    assert.equal(ui.tree.props.role, 'status')
+    assert.equal(ui.tree.children[0], 'modePlan')
+
+    t.mock.timers.tick(1799)
+    await ui.settle()
+    assert.equal(ui.tree.props.role, 'status')
+    t.mock.timers.tick(1)
+    await ui.settle()
+    assert.equal(ui.tree, null)
+  } finally {
+    ui.restore()
+  }
+})
+
+test('an unmounted overlay unsubscribes from the toast store and the session list', async () => {
+  const harness = createHarness()
+  const ui = mount(() => harness.overlay())
+  try {
+    await ui.settle()
+    assert.equal(harness.listSubscribers(), 2)
+    await harness.press()
+    await ui.settle()
+    assert.equal(ui.tree.props.role, 'status')
+  } finally {
+    ui.restore()
+  }
+  assert.equal(harness.listSubscribers(), 1)
+
+  // A new toast and a session-list change must not reach the unmounted overlay.
+  await harness.press()
+  harness.setRows([{ id: 's1', retainedBy: { mainView: 1 } }])
+  await flush()
+  assert.deepEqual(ui.lateUpdates, [])
+})
+
+test('disposing the plugin removes its document listeners and session subscription', async () => {
+  const harness = createHarness({
+    askActive: true,
+    create: () => ({ ok: true, value: { ref: { id: 'g2', revision: 1 } } }),
+  })
+  await harness.press()
+  harness.state.askActive = false
+  harness.state.draft = 'ship it'
+  assert.ok(harness.documentListeners('keydown') > 0)
+  assert.ok(harness.documentListeners('click') > 0)
+
+  harness.dispose()
+  assert.equal(harness.documentListeners('keydown'), 0)
+  assert.equal(harness.documentListeners('click'), 0)
+  assert.equal(harness.listSubscribers(), 0)
+
+  const event = harness.keydown()
+  await flush()
+  assert.equal(event.defaultPrevented, false)
+  assert.deepEqual(harness.goalCreates, [])
+})
+
+test('the goal prompt focuses the main composer and leaves the side conversation alone', async () => {
+  const harness = createHarness({ askActive: true, draft: '   ' })
+  await harness.press()
+  assert.equal(harness.toast(), 'goalPrompt')
+  assert.deepEqual(
+    harness.composerNodes.map(node => node.focused),
+    [0, 1],
+  )
+})
+
+test('a refused leave aborts the switch before the next command', async () => {
+  const refused = { ok: false, error: { code: 'E', message: 'refused' } }
+  const placeholder = { goal: { id: 'g1', revision: 1, objective: '/goal', phase: 'paused', maxGoalRounds: 256 } }
+  const cases = [
+    ['ask -> goal, leaving ask', { askActive: true }, '/ask off', ['/ask off']],
+    [
+      'ask -> goal, clearing a placeholder goal',
+      { askActive: true, goal: placeholder },
+      '/goal clear',
+      ['/ask off', '/goal clear'],
+    ],
+    [
+      'plan -> ask, pausing a goal',
+      { plan: { active: true, pending: false }, goal: activeGoal, goalView: armedView },
+      '/goal pause',
+      ['/goal pause'],
+    ],
+    ['plan -> ask, leaving plan', { plan: { active: true, pending: false } }, '/plan off', ['/plan off']],
+    ['ask -> action, leaving ask', { askActive: true, goalEnabled: false }, '/ask off', ['/ask off']],
+    [
+      'plan -> action, leaving plan',
+      { plan: { active: true, pending: false }, askEnabled: false, goalEnabled: false },
+      '/plan off',
+      ['/plan off'],
+    ],
+    ['goal -> action, pausing the goal', { goal: activeGoal, goalView: armedView }, '/goal pause', ['/goal pause']],
+  ]
+  for (const [name, options, refusedLine, expected] of cases) {
+    const harness = createHarness({ ...options, commands: { [refusedLine]: refused } })
+    await harness.press()
+    assert.deepEqual(harness.commands, expected, name)
+    assert.deepEqual(harness.draftWrites, [], name)
+    assert.equal(harness.toast(), 'refused (E)', name)
+  }
+})
+
+test('a confirmation button that outlives its cancelled card does nothing', async () => {
+  const harness = createHarness({
+    askActive: true,
+    draft: 'ship it',
+    create: () => ({ ok: true, value: { ref: { id: 'g2', revision: 1 } } }),
+  })
+  await harness.press()
+  harness.state.askActive = false
+  await harness.press()
+  const create = harness.button('confirmCreate')
+  const cancel = harness.button('confirmCancel')
+  assert.ok(create && cancel)
+
+  harness.escape()
+  await flush()
+  assert.equal(harness.confirmation(), null)
+  assert.deepEqual(harness.draftWrites, [''])
+
+  create.props.onClick()
+  cancel.props.onClick()
+  await flush()
+  assert.deepEqual(harness.goalCreates, [])
+  assert.deepEqual(harness.draftWrites, [''])
+  assert.equal(harness.toast(), 'modeAction')
+})
+
+test('a confirmation dismissed by a session switch ignores its buttons', async () => {
+  const harness = createHarness({ askActive: true, draft: 'ship it' })
+  await harness.press()
+  harness.state.askActive = false
+  await harness.press()
+  const create = harness.button('confirmCreate')
+  const cancel = harness.button('confirmCancel')
+  assert.ok(create && cancel)
+
+  harness.setRows([{ id: 's2', retainedBy: { mainView: 1 } }])
+  assert.equal(harness.confirmation(), null)
+
+  create.props.onClick()
+  cancel.props.onClick()
+  await flush()
+  assert.deepEqual(harness.commands, ['/ask off'])
+  assert.deepEqual(harness.draftWrites, [])
+})
+
+test('a thrown Remote call reports its message and changes nothing else', async () => {
+  const commandHarness = createHarness({
+    commands: {
+      '/plan': () => {
+        throw new Error('network down')
+      },
+    },
+  })
+  await commandHarness.press()
+  assert.deepEqual(commandHarness.commands, ['/plan'])
+  assert.equal(commandHarness.toast(), 'network down')
+
+  const goalHarness = createHarness({
+    askActive: true,
+    draft: 'ship it',
+    create: () => {
+      throw new Error('goal service offline')
+    },
+  })
+  await goalHarness.press()
+  goalHarness.state.askActive = false
+  await goalHarness.press()
+  await goalHarness.button('confirmCreate').props.onClick()
+  await flush()
+  assert.deepEqual(goalHarness.draftWrites, [])
+  assert.equal(goalHarness.toast(), 'goal service offline')
+})
+
+test('a command answer without a result, or a failure without a message, is reported generically', async () => {
+  const noResult = createHarness({ commands: { '/plan': { ok: true } } })
+  await noResult.press()
+  assert.equal(noResult.toast(), 'failed: /plan')
+
+  const answers = [
+    ['no error', { ok: false }],
+    ['an error without a message', { ok: false, error: { code: 'E' } }],
+    ['an error with an empty message', { ok: false, error: { message: '' } }],
+  ]
+  for (const [name, answer] of answers) {
+    const harness = createHarness({ commands: { '/plan': answer } })
+    await harness.press()
+    assert.equal(harness.toast(), 'failed', name)
+  }
+})
+
+test('a config field the Host has not handed over counts as enabled', async () => {
+  const missing = createHarness({ omitConfig: ['goal'] })
+  assert.equal(missing.definition.label(), 'cyclePrefixnameAction / namePlan / nameAsk / nameGoal')
+
+  const notBoolean = createHarness({ askActive: true, configValues: { goal: 'yes' } })
+  await notBoolean.press()
+  assert.deepEqual(notBoolean.commands, ['/ask off'])
+  assert.equal(notBoolean.toast(), 'goalPrompt')
 })

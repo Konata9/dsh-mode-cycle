@@ -1,13 +1,14 @@
 /**
  * Client half of @konata9/dsh-mode-cycle.
- * Registers one keyboard command that cycles the session on screen between
- * action, plan and goal: Shift+Tab goes action -> plan -> goal -> action.
+ * Registers one keyboard command that cycles the session on screen through the
+ * enabled modes: Shift+Tab goes action -> plan -> ask -> goal -> action, and
+ * skips ask or goal when the plugin configuration turns them off.
  * Plan mode is DSH's own `/plan` state; goal mode is a persisted goal whose
- * automatic continuation is armed. Mode changes run through DSH's own slash
- * commands, so the plan badge, the goal bar and the session log stay the
- * single source of truth. No Harness Client package is imported as a module;
- * React comes from the browser module table and all collaboration goes
- * through cordis services.
+ * automatic continuation is armed; ask mode is the Host half's read-only Q&A
+ * stance. Mode changes run through DSH's own slash commands, so the plan
+ * badge, the goal bar and the session log stay the single source of truth. No
+ * Harness Client package is imported as a module; React comes from the browser
+ * module table and all collaboration goes through cordis services.
  */
 window.__ModuleLoader__.load({
   id: '@konata9/dsh-mode-cycle',
@@ -128,13 +129,26 @@ window.__ModuleLoader__.load({
       },
     }
 
+    /** One listener set: notify every current listener; subscribe returns its own unsubscribe. */
+    function createListeners() {
+      const listeners = new Set()
+      return {
+        notify() {
+          for (const listener of [...listeners]) listener()
+        },
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => {
+            listeners.delete(listener)
+          }
+        },
+      }
+    }
+
     /** Minimal pub-sub signal: one current value with get/set/clear/subscribe. */
     function createSignalStore() {
       let current = null
-      const listeners = new Set()
-      const publish = () => {
-        for (const listener of [...listeners]) listener()
-      }
+      const { notify: publish, subscribe } = createListeners()
       return {
         get: () => current,
         set(next) {
@@ -146,12 +160,7 @@ window.__ModuleLoader__.load({
           current = null
           publish()
         },
-        subscribe(listener) {
-          listeners.add(listener)
-          return () => {
-            listeners.delete(listener)
-          }
-        },
+        subscribe,
       }
     }
 
@@ -178,16 +187,13 @@ window.__ModuleLoader__.load({
       } catch {
         // Unavailable or malformed storage falls back to the in-memory set.
       }
-      const listeners = new Set()
+      const { notify, subscribe } = createListeners()
       const persist = () => {
         try {
           localStorage.setItem(GOAL_PROMPT_STORAGE, JSON.stringify([...ids]))
         } catch {
           // Storage may be unavailable; the in-memory prompt still works.
         }
-      }
-      const notify = () => {
-        for (const listener of [...listeners]) listener()
       }
       return {
         has: id => ids.has(id),
@@ -202,12 +208,7 @@ window.__ModuleLoader__.load({
           persist()
           notify()
         },
-        subscribe(listener) {
-          listeners.add(listener)
-          return () => {
-            listeners.delete(listener)
-          }
-        },
+        subscribe,
       }
     }
 
@@ -232,6 +233,11 @@ window.__ModuleLoader__.load({
       return 'action'
     }
 
+    /** Whether the cycle visits one mode: action and plan always, ask and goal by configuration. */
+    function isEnabledMode(mode, enabled) {
+      return mode === 'action' || mode === 'plan' || enabled[mode] === true
+    }
+
     /**
      * One step around the cycle over the enabled modes, in the fixed MODE_ORDER.
      * Action and plan are always enabled; ask and goal follow `enabled`. Starting
@@ -243,9 +249,8 @@ window.__ModuleLoader__.load({
       const start = MODE_ORDER.indexOf(mode)
       for (let step = 1; step <= MODE_ORDER.length; step += 1) {
         const candidate = MODE_ORDER[(start + step) % MODE_ORDER.length]
-        if (candidate === 'action' || candidate === 'plan' || enabled[candidate]) return candidate
+        if (isEnabledMode(candidate, enabled)) return candidate
       }
-      return 'action'
     }
 
     /** Read one volatile boolean config field; defaults to true before the Host hands a schema. */
@@ -308,7 +313,7 @@ window.__ModuleLoader__.load({
       return fallback
     }
 
-    /** Typert remotes answer `{ ok, value, error }`; a thrown call is the same failure. */
+    /** Why one Typert remote answer `{ ok, value, error }` failed, or null when it succeeded. */
     function remoteFailure(response, fallback) {
       if (!response || response.ok !== false) return null
       const error = response.error
@@ -493,8 +498,12 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** Shared Ask/Goal chip: tinted background, leading icon, and a close glyph on hover or focus. */
-    function useModeChip(tone, glyph, label, title, ariaLabel, onClick) {
+    /**
+     * Shared Ask/Goal chip element: tinted background, leading icon, and a close glyph on hover or
+     * focus. It is a hook (it owns the hover and focus state), so call it before any early return.
+     * @param props - `tone`, `glyph`, `label`, `title`, `ariaLabel` and `onClick` of the chip.
+     */
+    function useModeChip({ tone, glyph, label, title, ariaLabel, onClick }) {
       const [hovered, setHovered] = React.useState(false)
       const [focused, setFocused] = React.useState(false)
       return React.createElement(
@@ -560,6 +569,102 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * Draft state of the Configure form: the two flags, the save status, and the actions that write
+     * them. The draft follows the accepted value whenever the Host hands a new one.
+     * @param form - the row's config form, when the profile exposes one.
+     * @param state - the form state snapshot, when there is one.
+     * @param acceptedAsk - the accepted `ask` flag.
+     * @param acceptedGoal - the accepted `goal` flag.
+     */
+    function useConfigForm(form, state, acceptedAsk, acceptedGoal) {
+      const [draftAsk, setDraftAsk] = React.useState(acceptedAsk)
+      const [draftGoal, setDraftGoal] = React.useState(acceptedGoal)
+      const [status, setStatus] = React.useState('idle')
+      React.useEffect(() => setDraftAsk(acceptedAsk), [acceptedAsk])
+      React.useEffect(() => setDraftGoal(acceptedGoal), [acceptedGoal])
+      const submit = ops => {
+        setStatus('saving')
+        Promise.resolve()
+          .then(() => form.mutate(ops, state.revision))
+          .then(ok => setStatus(ok ? 'saved' : 'failed'))
+          .catch(() => setStatus('failed'))
+      }
+      return {
+        draftAsk,
+        draftGoal,
+        locked: !state || !state.writable || status === 'saving',
+        changed: draftAsk !== acceptedAsk || draftGoal !== acceptedGoal,
+        editAsk(checked) {
+          setDraftAsk(checked)
+          setStatus('idle')
+        },
+        editGoal(checked) {
+          setDraftGoal(checked)
+          setStatus('idle')
+        },
+        save() {
+          const ops = []
+          if (draftAsk !== acceptedAsk) ops.push({ op: 'set', path: ['ask'], value: draftAsk })
+          if (draftGoal !== acceptedGoal) ops.push({ op: 'set', path: ['goal'], value: draftGoal })
+          if (ops.length > 0) submit(ops)
+        },
+        reset() {
+          submit([
+            { op: 'unset', path: ['ask'] },
+            { op: 'unset', path: ['goal'] },
+          ])
+        },
+        statusText: translate => {
+          if (status === 'saved') return translate('saved')
+          if (status === 'failed') return translate('saveFailed')
+          return state && state.writable ? '' : translate('readonly')
+        },
+        statusColor:
+          status === 'failed'
+            ? 'var(--dsw-alias-state-error-primary)'
+            : status === 'saved'
+              ? 'var(--dsw-alias-state-success-primary)'
+              : 'var(--dsw-alias-label-secondary)',
+      }
+    }
+
+    /** Save / Restore defaults row of the Configure page, with the status text beside it. */
+    function ConfigActions(props) {
+      const statusText = props.statusText(props.translate)
+      return React.createElement(
+        'div',
+        { style: configFormStyles.row },
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            style: configFormStyles.buttonFor(props.locked || !props.changed),
+            disabled: props.locked || !props.changed,
+            onClick: props.save,
+          },
+          props.translate('save'),
+        ),
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            style: configFormStyles.buttonFor(props.locked),
+            disabled: props.locked,
+            onClick: props.reset,
+          },
+          props.translate('reset'),
+        ),
+        statusText
+          ? React.createElement(
+              'span',
+              { style: { ...configFormStyles.hint, color: props.statusColor }, role: 'status' },
+              statusText,
+            )
+          : null,
+      )
+    }
+
     /** The plugin's Configure page, rendered by Plugin Manager into plugins.row.config. */
     function ConfigPage(props) {
       const t = props.translate
@@ -569,93 +674,37 @@ window.__ModuleLoader__.load({
       const value = state && state.value ? state.value : {}
       const acceptedAsk = typeof value.ask === 'boolean' ? value.ask : true
       const acceptedGoal = typeof value.goal === 'boolean' ? value.goal : true
-      const [draftAsk, setDraftAsk] = React.useState(acceptedAsk)
-      const [draftGoal, setDraftGoal] = React.useState(acceptedGoal)
-      const [status, setStatus] = React.useState('idle')
-      React.useEffect(() => setDraftAsk(acceptedAsk), [acceptedAsk])
-      React.useEffect(() => setDraftGoal(acceptedGoal), [acceptedGoal])
+      const draft = useConfigForm(form, state, acceptedAsk, acceptedGoal)
       if (props.view === 'summary') return React.createElement('span', null, t('summary'))
-      if (!form || !state) return React.createElement('p', { style: configFormStyles.wrap }, t('unavailable'))
-      if (state.status === 'loading') return React.createElement('p', { style: configFormStyles.wrap }, t('loading'))
-      if (state.status === 'unavailable')
+      if (!form || !state || state.status === 'unavailable')
         return React.createElement('p', { style: configFormStyles.wrap }, t('unavailable'))
-      const locked = !state.writable || status === 'saving'
-      const changed = draftAsk !== acceptedAsk || draftGoal !== acceptedGoal
-      const submit = ops => {
-        setStatus('saving')
-        Promise.resolve()
-          .then(() => form.mutate(ops, state.revision))
-          .then(ok => setStatus(ok ? 'saved' : 'failed'))
-          .catch(() => setStatus('failed'))
-      }
-      const save = () => {
-        const ops = []
-        if (draftAsk !== acceptedAsk) ops.push({ op: 'set', path: ['ask'], value: draftAsk })
-        if (draftGoal !== acceptedGoal) ops.push({ op: 'set', path: ['goal'], value: draftGoal })
-        if (ops.length > 0) submit(ops)
-      }
-      const reset = () =>
-        submit([
-          { op: 'unset', path: ['ask'] },
-          { op: 'unset', path: ['goal'] },
-        ])
-      const statusText =
-        status === 'saved' ? t('saved') : status === 'failed' ? t('saveFailed') : state.writable ? '' : t('readonly')
-      const statusColor =
-        status === 'failed'
-          ? 'var(--dsw-alias-state-error-primary)'
-          : status === 'saved'
-            ? 'var(--dsw-alias-state-success-primary)'
-            : 'var(--dsw-alias-label-secondary)'
+      if (state.status === 'loading') return React.createElement('p', { style: configFormStyles.wrap }, t('loading'))
       return React.createElement(
         'div',
         { style: configFormStyles.wrap },
         React.createElement(ConfigCheckField, {
           label: t('configAsk'),
-          checked: draftAsk,
-          disabled: locked,
-          onChange: event => {
-            setDraftAsk(event.target.checked)
-            setStatus('idle')
-          },
+          checked: draft.draftAsk,
+          disabled: draft.locked,
+          onChange: event => draft.editAsk(event.target.checked),
           hint: t('configAskHint'),
         }),
         React.createElement(ConfigCheckField, {
           label: t('configGoal'),
-          checked: draftGoal,
-          disabled: locked,
-          onChange: event => {
-            setDraftGoal(event.target.checked)
-            setStatus('idle')
-          },
+          checked: draft.draftGoal,
+          disabled: draft.locked,
+          onChange: event => draft.editGoal(event.target.checked),
           hint: t('configGoalHint'),
         }),
-        React.createElement(
-          'div',
-          { style: configFormStyles.row },
-          React.createElement(
-            'button',
-            {
-              type: 'button',
-              style: configFormStyles.buttonFor(locked || !changed),
-              disabled: locked || !changed,
-              onClick: save,
-            },
-            t('save'),
-          ),
-          React.createElement(
-            'button',
-            { type: 'button', style: configFormStyles.buttonFor(locked), disabled: locked, onClick: reset },
-            t('reset'),
-          ),
-          statusText
-            ? React.createElement(
-                'span',
-                { style: { ...configFormStyles.hint, color: statusColor }, role: 'status' },
-                statusText,
-              )
-            : null,
-        ),
+        React.createElement(ConfigActions, {
+          translate: t,
+          locked: draft.locked,
+          changed: draft.changed,
+          save: draft.save,
+          reset: draft.reset,
+          statusText: draft.statusText,
+          statusColor: draft.statusColor,
+        }),
         React.createElement(ConfigHint, { text: t('configHint') }),
       )
     }
@@ -670,9 +719,7 @@ window.__ModuleLoader__.load({
         const cycleLabel = () => {
           const enabled = enabledModes()
           const names = { action: t('nameAction'), plan: t('namePlan'), ask: t('nameAsk'), goal: t('nameGoal') }
-          const list = MODE_ORDER.filter(mode => mode === 'action' || mode === 'plan' || enabled[mode]).map(
-            mode => names[mode],
-          )
+          const list = MODE_ORDER.filter(mode => isEnabledMode(mode, enabled)).map(mode => names[mode])
           return `${t('cyclePrefix')}${list.join(' / ')}`
         }
         const toasts = createToastStore()
@@ -682,11 +729,40 @@ window.__ModuleLoader__.load({
         /** Sessions whose goal mode is only the prompt for an objective; no goal exists yet. */
         const goalPrompts = createGoalPromptStore()
 
+        /** Report one command outcome as a toast: its text on success, its reason on failure. */
+        const report = (result, text) =>
+          toasts.push(result.ok ? (text ?? result.text) : result.reason, result.ok ? 'info' : 'error')
+
         ctx.effect(() => ctx.locale.register(namespace, dictionaries), 'mode-cycle: dictionaries')
 
         /** The session the main conversation shows, or undefined without a selected workspace. */
         const mainSession = () =>
           Object.values(ctx.sessions.list.getSnapshot().byId).find(row => (row.retainedBy.mainView ?? 0) > 0)
+
+        /** Effective plan state of one session binding, or undefined when plan mode is unavailable. */
+        const planOf = binding => effectivePlan(binding.session.projections.faceOf('plan').getSnapshot())
+
+        /** Whether the ask projection of one session binding reports the read-only stance. */
+        const askActiveOf = binding => {
+          const view = binding.session.projections.faceOf('ask').getSnapshot()
+          return Boolean(view && view.active === true)
+        }
+
+        /** The projected goal of one session binding, if it has one. */
+        const goalOf = binding => {
+          const view = binding.session.projections.faceOf('goal').getSnapshot()
+          return view && view.goal ? view.goal : undefined
+        }
+
+        /** The first element matching `selector` that is not inside a side conversation. */
+        const firstMainElement = selector => {
+          if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return null
+          for (const element of document.querySelectorAll(selector)) {
+            if (typeof element.closest === 'function' && element.closest(SIDE_CONVERSATION)) continue
+            return element
+          }
+          return null
+        }
 
         /** Composer input of one session: its published state and the public draft actions. */
         const inputOf = sessionId => {
@@ -717,12 +793,8 @@ window.__ModuleLoader__.load({
 
         /** Hand the keyboard back to the main composer, if one is on screen. */
         const focusComposer = () => {
-          if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return
-          for (const editor of document.querySelectorAll(COMPOSER_INPUT)) {
-            if (typeof editor.closest === 'function' && editor.closest(SIDE_CONVERSATION)) continue
-            if (typeof editor.focus === 'function') editor.focus()
-            return
-          }
+          const editor = firstMainElement(COMPOSER_INPUT)
+          if (editor && typeof editor.focus === 'function') editor.focus()
         }
 
         /**
@@ -784,12 +856,10 @@ window.__ModuleLoader__.load({
         const readState = async sessionId => {
           const binding = ctx.sessions.binding(sessionId)
           if (binding === undefined) return { ok: false, reason: t('noSession') }
-          const plan = effectivePlan(binding.session.projections.faceOf('plan').getSnapshot())
+          const plan = planOf(binding)
           if (plan === undefined) return { ok: false, reason: t('planUnavailable') }
-          const askView = binding.session.projections.faceOf('ask').getSnapshot()
-          const askActive = Boolean(askView && askView.active === true)
-          const projection = binding.session.projections.faceOf('goal').getSnapshot()
-          let goal = projection && projection.goal ? projection.goal : undefined
+          const askActive = askActiveOf(binding)
+          let goal = goalOf(binding)
           if (goal && goal.phase === 'active') {
             const live = await readGoal(sessionId)
             if (live && live.id === goal.id) goal = { ...goal, activation: live.activation }
@@ -816,7 +886,11 @@ window.__ModuleLoader__.load({
           return { ...cleared, cleared: cleared.ok }
         }
 
-        /** Create the goal through the goal Remote when it exposes `create`, else through `/goal`. */
+        /**
+         * Create the goal through the goal Remote when it exposes `create`, else through `/goal`.
+         * The control-verb check belongs to the command fallback only: `/goal edit …` would be read
+         * as a control command, while the Remote takes the objective verbatim.
+         */
         const createGoal = async (sessionId, objective) => {
           const goals = ctx.remote.goals
           if (goals && typeof goals.create === 'function') {
@@ -838,39 +912,45 @@ window.__ModuleLoader__.load({
           toasts.push(t('modeGoal'), 'info')
         }
 
-        /** The user confirmed the objective on the card: create the goal, clear the draft, and leave the prompt. */
-        const confirmGoal = async confirmation => {
-          if (confirmations.get() !== confirmation) return
-          inFlight.add(confirmation.sessionId)
-          confirmations.clear()
-          try {
-            const created = await createGoal(confirmation.sessionId, confirmation.objective)
-            if (!created.ok) {
-              toasts.push(created.reason, 'error')
-              // The card is already gone; hand the keyboard back so focus does not fall to <body>.
-              focusComposer()
-              return
-            }
-            finishGoal(confirmation.sessionId, confirmation.input, confirmation.draft)
-          } finally {
-            inFlight.delete(confirmation.sessionId)
-          }
-        }
-
-        /** Create the goal from a plain objective submitted directly from the composer. */
-        const submitGoalDraft = async (sessionId, input, objective) => {
-          if (inFlight.has(sessionId)) return
+        /**
+         * Create the goal from one submitted objective, then clear the draft and report goal mode.
+         * The confirmation card and a direct composer submission share this.
+         * @param submission - `sessionId`, `input`, `objective`, and the `draft` the objective came from.
+         * @param onFailure - runs after a failed creation, once the card is gone.
+         */
+        const runGoalCreation = async (submission, onFailure) => {
+          const { sessionId, input, objective, draft } = submission
           inFlight.add(sessionId)
           try {
             const created = await createGoal(sessionId, objective)
             if (!created.ok) {
               toasts.push(created.reason, 'error')
+              if (onFailure) onFailure()
               return
             }
-            finishGoal(sessionId, input, draftOf(input))
+            finishGoal(sessionId, input, draft)
           } finally {
             inFlight.delete(sessionId)
           }
+        }
+
+        /** The user confirmed the objective on the card: create the goal, clear the draft, and leave the prompt. */
+        const confirmGoal = confirmation => {
+          if (confirmations.get() !== confirmation) return
+          confirmations.clear()
+          // The card is already gone; on failure hand the keyboard back so focus does not fall to <body>.
+          void runGoalCreation(confirmation, focusComposer)
+        }
+
+        /** Create the goal from a plain objective submitted directly from the composer. */
+        const submitGoalDraft = candidate => {
+          if (inFlight.has(candidate.sessionId)) return
+          void runGoalCreation({
+            sessionId: candidate.sessionId,
+            input: candidate.input,
+            draft: candidate.draft,
+            objective: objectiveOf(candidate.draft),
+          })
         }
 
         /** The user cancelled the objective on the card: clear the composer and be in action mode. */
@@ -919,20 +999,22 @@ window.__ModuleLoader__.load({
         /** Enter plan mode: leave ask and any running goal first, then /plan. */
         const enterPlan = async (sessionId, state) => {
           const leftAsk = await leaveAsk(sessionId, state.askActive)
-          if (!leftAsk.ok) return { ok: false, reason: leftAsk.reason }
-          // A goal whose activation read failed may still be armed; plan mode keeps one mode at a time.
+          if (!leftAsk.ok) return leftAsk
+          // Only a goal known to be armed is paused; an unknown activation (a failed live read) is
+          // treated as not running.
           const left = await leaveGoal(sessionId, state.goal)
-          const entered = left.ok ? await runCommand(sessionId, '/plan') : left
+          if (!left.ok) return left
+          const entered = await runCommand(sessionId, '/plan')
           if (entered.ok) goalPrompts.delete(sessionId)
-          return entered.ok ? { ok: true, text: t('modePlan') } : { ok: false, reason: entered.reason }
+          return entered.ok ? { ok: true, text: t('modePlan') } : entered
         }
 
         /** Enter ask mode: leave any running goal and plan mode first, then /ask. */
         const enterAsk = async (sessionId, state) => {
           const leftGoal = await leaveGoal(sessionId, state.goal)
-          if (!leftGoal.ok) return { ok: false, reason: leftGoal.reason }
+          if (!leftGoal.ok) return leftGoal
           const leftPlan = await leavePlan(sessionId, state.plan)
-          if (!leftPlan.ok) return { ok: false, reason: leftPlan.reason }
+          if (!leftPlan.ok) return leftPlan
           const entered = await runCommand(sessionId, '/ask')
           if (!entered.ok) return entered
           goalPrompts.delete(sessionId)
@@ -951,10 +1033,11 @@ window.__ModuleLoader__.load({
         const enterAction = async (sessionId, state, draft, promptPending) => {
           // With goal left out of the cycle, ask can step straight to action; leave it too.
           const leftAsk = await leaveAsk(sessionId, state.askActive)
-          if (!leftAsk.ok) return { ok: false, reason: leftAsk.reason }
+          if (!leftAsk.ok) return leftAsk
           const left = await leavePlan(sessionId, state.plan)
-          const gone = left.ok ? await leaveGoal(sessionId, state.goal) : left
-          if (!gone.ok) return { ok: false, reason: gone.reason }
+          if (!left.ok) return left
+          const gone = await leaveGoal(sessionId, state.goal)
+          if (!gone.ok) return gone
           if (!promptPending) return { ok: true, text: gone.cleared ? t('modeActionCleared') : t('modeAction') }
           const objective = objectiveOf(draft)
           if (!isGoalPromptText(draft) && isObjective(objective)) {
@@ -976,9 +1059,11 @@ window.__ModuleLoader__.load({
           }
           inFlight.add(sessionId)
           try {
+            // A confirmation on screen belongs to the session on screen: the session-list
+            // subscription drops it as soon as another session takes the main view.
             const asked = confirmations.get()
             if (asked !== null) {
-              if (asked.sessionId === sessionId) cancelGoal(asked)
+              cancelGoal(asked)
               return
             }
             const state = await readState(sessionId)
@@ -997,7 +1082,7 @@ window.__ModuleLoader__.load({
             else if (target === 'goal') entered = await enterGoalMode(sessionId, state)
             else entered = await enterAction(sessionId, state, draft, promptPending)
             if (entered.pending) return
-            toasts.push(entered.ok ? entered.text : entered.reason, entered.ok ? 'info' : 'error')
+            report(entered)
           } finally {
             inFlight.delete(sessionId)
           }
@@ -1011,11 +1096,9 @@ window.__ModuleLoader__.load({
           if (!goalPrompts.has(sessionId)) return undefined
           const binding = ctx.sessions.binding(sessionId)
           if (binding === undefined) return undefined
-          if (effectivePlan(binding.session.projections.faceOf('plan').getSnapshot()) === true) return undefined
-          const askView = binding.session.projections.faceOf('ask').getSnapshot()
-          if (askView && askView.active === true) return undefined
-          const goalView = binding.session.projections.faceOf('goal').getSnapshot()
-          const goal = goalView && goalView.goal
+          if (planOf(binding) === true) return undefined
+          if (askActiveOf(binding)) return undefined
+          const goal = goalOf(binding)
           if (goal && goal.phase !== 'complete') return undefined
           if (ctx.uiSession.pendingInteractions.getSnapshot().get(sessionId) !== undefined) return undefined
           const input = inputOf(sessionId)
@@ -1026,8 +1109,11 @@ window.__ModuleLoader__.load({
           return { sessionId, input, draft, attachments, busy: inFlight.has(sessionId) }
         }
 
-        /** Take the submission over from the composer and create the goal from its plain objective. */
-        const claimGoalSubmission = (event, candidate) => {
+        /** Take the keystroke or click over from the composer and create the goal from its plain objective. */
+        const claimGoalSubmission = event => {
+          if (document.querySelector(OPEN_MENU) !== null || document.querySelector(OPEN_MODAL) !== null) return
+          const candidate = goalSubmission()
+          if (candidate === undefined) return
           event.preventDefault()
           event.stopPropagation()
           if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation()
@@ -1036,7 +1122,7 @@ window.__ModuleLoader__.load({
             toasts.push(t('goalAttachments'), 'error')
             return
           }
-          void submitGoalDraft(candidate.sessionId, candidate.input, objectiveOf(candidate.draft))
+          submitGoalDraft(candidate)
         }
 
         const onGoalKeyDown = event => {
@@ -1047,10 +1133,7 @@ window.__ModuleLoader__.load({
           const target = event.target
           if (!target || typeof target.closest !== 'function' || target.closest(SIDE_CONVERSATION)) return
           if (!target.closest(COMPOSER_INPUT)) return
-          if (document.querySelector(OPEN_MENU) !== null || document.querySelector(OPEN_MODAL) !== null) return
-          const candidate = goalSubmission()
-          if (candidate === undefined) return
-          claimGoalSubmission(event, candidate)
+          claimGoalSubmission(event)
         }
 
         const onGoalClick = event => {
@@ -1062,10 +1145,7 @@ window.__ModuleLoader__.load({
           const conversationT = ctx.locale.bind('conversation')
           const sendLabels = ['input.send', 'input.send.queue', 'input.send.steer'].map(key => conversationT(key))
           if (!sendLabels.includes(button.getAttribute('aria-label'))) return
-          if (document.querySelector(OPEN_MENU) !== null || document.querySelector(OPEN_MODAL) !== null) return
-          const candidate = goalSubmission()
-          if (candidate === undefined) return
-          claimGoalSubmission(event, candidate)
+          claimGoalSubmission(event)
         }
 
         const resolve = context => {
@@ -1074,6 +1154,13 @@ window.__ModuleLoader__.load({
           if (session === undefined) return { status: 'blocked', reason: t('noSession') }
           return { status: 'handled', run: () => void cycle(session.id) }
         }
+
+        /** Register one slot component and inject it into the host slot. */
+        const registerSlot = (name, registration, component, label) =>
+          ctx.effect(
+            () => ctx.slots.inject(name, () => ctx.slots.register({ name, ...registration }, component)),
+            label,
+          )
 
         ctx.effect(() => {
           try {
@@ -1139,13 +1226,7 @@ window.__ModuleLoader__.load({
           const [anchor, setAnchor] = React.useState(null)
           React.useEffect(() => {
             if (!active || typeof document === 'undefined') return undefined
-            const findCard = () => {
-              for (const card of document.querySelectorAll(COMPOSER_CARD)) {
-                if (typeof card.closest === 'function' && card.closest(SIDE_CONVERSATION)) continue
-                return card
-              }
-              return null
-            }
+            const findCard = () => firstMainElement(COMPOSER_CARD)
             const measure = () => {
               const card = findCard()
               if (!card || typeof card.getBoundingClientRect !== 'function') {
@@ -1166,7 +1247,7 @@ window.__ModuleLoader__.load({
             window.addEventListener('resize', measure)
             const card = findCard()
             const observer = typeof ResizeObserver !== 'undefined' && card ? new ResizeObserver(measure) : null
-            if (observer && card) observer.observe(card)
+            if (observer) observer.observe(card)
             return () => {
               window.removeEventListener('resize', measure)
               if (observer) observer.disconnect()
@@ -1175,14 +1256,88 @@ window.__ModuleLoader__.load({
           return anchor
         }
 
+        /** Re-render with the current value of one signal store whenever it changes. */
+        const useStoreValue = store => {
+          const [value, setValue] = React.useState(() => store.get())
+          React.useEffect(() => store.subscribe(() => setValue(store.get())), [store])
+          return value
+        }
+
+        /** The goal-confirmation card: the pending objective with the create and cancel choices. */
+        const confirmCard = (confirmation, anchor, hovered, setHovered) =>
+          React.createElement(
+            'div',
+            {
+              role: 'alertdialog',
+              'aria-label': t('confirmTitle'),
+              'aria-describedby': OBJECTIVE_ID,
+              style: confirmStyle(anchor),
+            },
+            React.createElement('div', { style: { fontWeight: 600 } }, t('confirmTitle')),
+            React.createElement(
+              'div',
+              {
+                id: OBJECTIVE_ID,
+                title: confirmation.objective,
+                style: {
+                  color: 'var(--dsw-alias-label-secondary)',
+                  display: '-webkit-box',
+                  WebkitLineClamp: 2,
+                  WebkitBoxOrient: 'vertical',
+                  overflow: 'hidden',
+                  wordBreak: 'break-word',
+                },
+              },
+              confirmation.objective,
+            ),
+            React.createElement(
+              'div',
+              { style: { display: 'flex', gap: '8px', justifyContent: 'flex-end' } },
+              React.createElement(
+                'button',
+                {
+                  type: 'button',
+                  style: confirmButtonStyle(true, hovered === 'create'),
+                  onClick: () => confirmGoal(confirmation),
+                  onMouseEnter: () => setHovered('create'),
+                  onMouseLeave: () => setHovered(null),
+                },
+                t('confirmCreate'),
+              ),
+              React.createElement(
+                'button',
+                {
+                  type: 'button',
+                  autoFocus: true,
+                  style: confirmButtonStyle(false, hovered === 'cancel'),
+                  onClick: () => cancelGoal(confirmation),
+                  onMouseEnter: () => setHovered('cancel'),
+                  onMouseLeave: () => setHovered(null),
+                },
+                t('confirmCancel'),
+              ),
+            ),
+            React.createElement(
+              'div',
+              { style: { fontSize: '12px', color: 'var(--dsw-alias-label-secondary)' } },
+              t('confirmHint'),
+            ),
+          )
+
+        /** One toast notice; `seq` remounts it so a repeated text still restarts the timer. */
+        const toastNode = (notice, anchor) =>
+          React.createElement(
+            'div',
+            { key: notice.seq, role: 'status', title: notice.text, style: toastStyle(notice.tone, anchor) },
+            notice.text,
+          )
+
         /** Floating overlay in shell.overlay: toast and goal confirmation, centered above the composer. */
         const ModeOverlay = () => {
-          const [notice, setNotice] = React.useState(() => toasts.get())
-          const [confirmation, setConfirmation] = React.useState(() => confirmations.get())
+          const notice = useStoreValue(toasts)
+          const confirmation = useStoreValue(confirmations)
           const [, setSessionTick] = React.useState(0)
           const [hovered, setHovered] = React.useState(null)
-          React.useEffect(() => toasts.subscribe(() => setNotice(toasts.get())), [])
-          React.useEffect(() => confirmations.subscribe(() => setConfirmation(confirmations.get())), [])
           React.useEffect(() => ctx.sessions.list.subscribe(() => setSessionTick(tick => tick + 1)), [])
           React.useEffect(() => {
             if (notice === null || confirmation !== null) return undefined
@@ -1194,117 +1349,47 @@ window.__ModuleLoader__.load({
           // The floating layer is frame-wide; show the overlay only for the main conversation.
           if (session === undefined) return null
           if (confirmation !== null) {
-            if (confirmation.sessionId !== session.id) return null
-            return React.createElement(
-              'div',
-              {
-                role: 'alertdialog',
-                'aria-label': t('confirmTitle'),
-                'aria-describedby': OBJECTIVE_ID,
-                style: confirmStyle(anchor),
-              },
-              React.createElement('div', { style: { fontWeight: 600 } }, t('confirmTitle')),
-              React.createElement(
-                'div',
-                {
-                  id: OBJECTIVE_ID,
-                  title: confirmation.objective,
-                  style: {
-                    color: 'var(--dsw-alias-label-secondary)',
-                    display: '-webkit-box',
-                    WebkitLineClamp: 2,
-                    WebkitBoxOrient: 'vertical',
-                    overflow: 'hidden',
-                    wordBreak: 'break-word',
-                  },
-                },
-                confirmation.objective,
-              ),
-              React.createElement(
-                'div',
-                { style: { display: 'flex', gap: '8px', justifyContent: 'flex-end' } },
-                React.createElement(
-                  'button',
-                  {
-                    type: 'button',
-                    style: confirmButtonStyle(true, hovered === 'create'),
-                    onClick: () => confirmGoal(confirmation),
-                    onMouseEnter: () => setHovered('create'),
-                    onMouseLeave: () => setHovered(null),
-                  },
-                  t('confirmCreate'),
-                ),
-                React.createElement(
-                  'button',
-                  {
-                    type: 'button',
-                    autoFocus: true,
-                    style: confirmButtonStyle(false, hovered === 'cancel'),
-                    onClick: () => cancelGoal(confirmation),
-                    onMouseEnter: () => setHovered('cancel'),
-                    onMouseLeave: () => setHovered(null),
-                  },
-                  t('confirmCancel'),
-                ),
-              ),
-              React.createElement(
-                'div',
-                { style: { fontSize: '12px', color: 'var(--dsw-alias-label-secondary)' } },
-                t('confirmHint'),
-              ),
-            )
+            return confirmation.sessionId === session.id ? confirmCard(confirmation, anchor, hovered, setHovered) : null
           }
-          if (notice === null) return null
-          return React.createElement(
-            'div',
-            { key: notice.seq, role: 'status', title: notice.text, style: toastStyle(notice.tone, anchor) },
-            notice.text,
-          )
+          return notice === null ? null : toastNode(notice, anchor)
         }
 
-        ctx.effect(
-          () =>
-            ctx.slots.inject('shell.overlay', () =>
-              ctx.slots.register({ name: 'shell.overlay', id: overlayId, order: 200 }, ModeOverlay),
-            ),
-          'mode-cycle: floating overlay',
-        )
+        registerSlot('shell.overlay', { id: overlayId, order: 200 }, ModeOverlay, 'mode-cycle: floating overlay')
 
         /** Composer toolbar chip: visible only while the ask projection reports Ask mode. */
         const AskChip = props => {
           const ask = props.useProjection('ask')
           const leave = () => {
-            void runCommand(props.sessionId, '/ask off').then(result => {
-              toasts.push(result.ok ? t('modeAction') : result.reason, result.ok ? 'info' : 'error')
-            })
+            void runCommand(props.sessionId, '/ask off').then(result => report(result, t('modeAction')))
           }
-          const chip = useModeChip('ask', 'question', t('askChip'), t('askChipTitle'), t('askChipAria'), leave)
+          const chip = useModeChip({
+            tone: 'ask',
+            glyph: 'question',
+            label: t('askChip'),
+            title: t('askChipTitle'),
+            ariaLabel: t('askChipAria'),
+            onClick: leave,
+          })
           if (!ask || ask.active !== true) return null
           return chip
         }
 
-        ctx.effect(
-          () =>
-            ctx.slots.inject('conversation.input.left', () =>
-              ctx.slots.register({ name: 'conversation.input.left', id: 'konata9-mode-cycle.ask', order: 50 }, AskChip),
-            ),
+        registerSlot(
+          'conversation.input.left',
+          { id: 'konata9-mode-cycle.ask', order: 50 },
+          AskChip,
           'mode-cycle: ask chip',
         )
 
-        /** Composer toolbar chip: visible while the session is in goal mode. */
-        const GoalChip = props => {
-          const planView = props.useProjection('plan')
-          const askView = props.useProjection('ask')
-          const goalView = props.useProjection('goal')
-          const goal = goalView && goalView.goal ? goalView.goal : undefined
-          const [promptPending, setPromptPending] = React.useState(() => goalPrompts.has(props.sessionId))
+        /**
+         * Live activation of one active goal. Activation is process-local and absent from the
+         * projection, so it is read through the goal Remote and refreshed on activation events and
+         * connection resets.
+         * @param sessionId - session whose goal is read.
+         * @param goal - current goal snapshot, if any.
+         */
+        const useGoalActivation = (sessionId, goal) => {
           const [activation, setActivation] = React.useState(undefined)
-
-          React.useEffect(
-            () => goalPrompts.subscribe(() => setPromptPending(goalPrompts.has(props.sessionId))),
-            [props.sessionId],
-          )
-
           React.useEffect(() => {
             let alive = true
             if (!goal || goal.phase !== 'active') {
@@ -1312,7 +1397,7 @@ window.__ModuleLoader__.load({
               return undefined
             }
             const refresh = () => {
-              void readGoal(props.sessionId).then(live => {
+              void readGoal(sessionId).then(live => {
                 if (!alive) return
                 setActivation(
                   live && live.id === goal.id && live.revision === goal.revision ? live.activation : undefined,
@@ -1326,7 +1411,7 @@ window.__ModuleLoader__.load({
               offActivation =
                 typeof ctx.remote.$on === 'function'
                   ? ctx.remote.$on('goal/activation-changed', event => {
-                      if (event.sessionId === props.sessionId) refresh()
+                      if (event.sessionId === sessionId) refresh()
                     })
                   : undefined
               offReset = typeof ctx.on === 'function' ? ctx.on('connection/reset', refresh) : undefined
@@ -1338,48 +1423,56 @@ window.__ModuleLoader__.load({
               if (typeof offActivation === 'function') offActivation()
               if (typeof offReset === 'function') offReset()
             }
-          }, [props.sessionId, goal && goal.id, goal && goal.revision, goal && goal.phase])
+          }, [sessionId, goal && goal.id, goal && goal.revision, goal && goal.phase])
+          return activation
+        }
+
+        /** Composer toolbar chip: visible while the session is in goal mode. */
+        const GoalChip = props => {
+          const planView = props.useProjection('plan')
+          const askView = props.useProjection('ask')
+          const goalView = props.useProjection('goal')
+          const goal = goalView && goalView.goal ? goalView.goal : undefined
+          const [promptPending, setPromptPending] = React.useState(() => goalPrompts.has(props.sessionId))
+
+          React.useEffect(
+            () => goalPrompts.subscribe(() => setPromptPending(goalPrompts.has(props.sessionId))),
+            [props.sessionId],
+          )
+
+          const activation = useGoalActivation(props.sessionId, goal)
 
           const planActive = effectivePlan(planView) === true
           const askActive = Boolean(askView && askView.active === true)
           const goalArmed = Boolean(goal && goal.phase === 'active' && activation === 'armed')
           const promptMode = Boolean(promptPending && (goal === undefined || goal.phase === 'complete'))
-          const chip = useModeChip(
-            'goal',
-            'goal',
-            t('goalChip'),
-            t('goalChipTitle'),
-            t('goalChipAria'),
-            () => void cycle(props.sessionId),
-          )
+          const chip = useModeChip({
+            tone: 'goal',
+            glyph: 'goal',
+            label: t('goalChip'),
+            title: t('goalChipTitle'),
+            ariaLabel: t('goalChipAria'),
+            onClick: () => void cycle(props.sessionId),
+          })
           if (planActive || askActive || (!goalArmed && !promptMode)) return null
           return chip
         }
 
-        ctx.effect(
-          () =>
-            ctx.slots.inject('conversation.input.left', () =>
-              ctx.slots.register(
-                { name: 'conversation.input.left', id: 'konata9-mode-cycle.goal', order: 60 },
-                GoalChip,
-              ),
-            ),
+        registerSlot(
+          'conversation.input.left',
+          { id: 'konata9-mode-cycle.goal', order: 60 },
+          GoalChip,
           'mode-cycle: goal chip',
         )
 
-        ctx.effect(
-          () =>
-            ctx.slots.inject('plugins.row.config', () =>
-              ctx.slots.register(
-                {
-                  name: 'plugins.row.config',
-                  key: rowKey,
-                  locale: namespace,
-                  inject: () => ({ translate: t, hooks: { locale: ctx.locale } }),
-                },
-                ConfigPage,
-              ),
-            ),
+        registerSlot(
+          'plugins.row.config',
+          {
+            key: rowKey,
+            locale: namespace,
+            inject: () => ({ translate: t, hooks: { locale: ctx.locale } }),
+          },
+          ConfigPage,
           'mode-cycle: config page',
         )
       },

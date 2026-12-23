@@ -23,7 +23,10 @@ export const Config = z.object({
   goal: z.boolean().default(true).volatile(),
 })
 
-/** Tools a question may not call while Ask mode is active. */
+/**
+ * Tools a question may not call while Ask mode is active. This is a fixed deny list, not a
+ * sandbox: unknown third-party or MCP write tools are not blocked (README, Known limitations).
+ */
 const ASK_DENIED_TOOLS = new Set([
   'write',
   'edit',
@@ -97,6 +100,8 @@ const askProjectionDefinition = {
     }
     if (event.type === 'command/done' && state.running !== null && event.data.commandId === state.running.commandId) {
       const active = event.data.kind === 'success' ? state.running.wanted : state.active
+      // `entered` latches on the first successful entry: the policy text then stays in the prompt
+      // (behind its "only while active" preamble) so leaving Ask mode does not rewrite the prefix.
       return { active, entered: state.entered || active, running: null }
     }
     return state
@@ -109,7 +114,7 @@ const askProjectionDefinition = {
 
 /** Whether one folded ask state currently selects the mode. */
 function isAskActive(state) {
-  return state !== null && state !== undefined && state.active === true
+  return state?.active === true
 }
 
 export const inject = ['tools', 'systemPrompt', 'sessionProjections']
@@ -206,7 +211,7 @@ export async function apply(ctx) {
       name: ASK_COMMAND,
       description: 'Enter or leave Ask mode (read-only Q&A)',
       input: { hint: '[off|question]', attachments: true },
-      handler: ({ agent, rawInput, attachments }) => {
+      handler: ({ agent, rawInput, attachments = [] }) => {
         const message = rawInput.trim()
         if (message === 'off' && attachments.length > 0) {
           return { kind: 'error', text: 'Attachments cannot accompany /ask off.' }
