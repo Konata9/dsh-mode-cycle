@@ -119,6 +119,8 @@ function createHarness(options = {}) {
     menuOpen: options.menuOpen ?? false,
     modalOpen: options.modalOpen ?? false,
     registerThrows: options.registerThrows ?? false,
+    askEnabled: options.askEnabled ?? true,
+    goalEnabled: options.goalEnabled ?? true,
   }
   const commands = []
   const goalReads = []
@@ -258,7 +260,18 @@ function createHarness(options = {}) {
     },
   }
 
-  plugin.apply(ctx)
+  /** Volatile config refs the Host would sync; the cycle reads them live through .get(). */
+  const config = {
+    ask: { get: () => state.askEnabled, subscribe: () => () => {} },
+    goal: { get: () => state.goalEnabled, subscribe: () => () => {} },
+  }
+  plugin.apply(ctx, config)
+
+  /** The id of the session the main conversation shows, matching the plugin's own dock gate. */
+  const mainId = () => {
+    const row = state.rows.find(entry => (entry.retainedBy.mainView ?? 0) > 0)
+    return row === undefined ? undefined : row.id
+  }
 
   const harness = {
     state,
@@ -272,17 +285,17 @@ function createHarness(options = {}) {
     definition: registered[0],
     /** Text of the toast the overlay would render right now, or null. */
     toast() {
-      const rendered = overlays[0].component()
+      const rendered = overlays[0].component({ sessionId: mainId() })
       return rendered !== null && rendered.props.role === 'status' ? rendered.children[0] : null
     },
     /** The rendered confirmation card, or null. */
     confirmation() {
-      const rendered = overlays[0].component()
+      const rendered = overlays[0].component({ sessionId: mainId() })
       return rendered !== null && rendered.props.role === 'alertdialog' ? rendered : null
     },
     /** The button of the rendered confirmation card with the given label. */
     button(label) {
-      return buttonOf(overlays[0].component(), label)
+      return buttonOf(overlays[0].component({ sessionId: mainId() }), label)
     },
     /** Change the session rows and notify the list subscribers. */
     setRows(rows) {
@@ -453,7 +466,7 @@ test('registers one command bound to Shift+Tab on Desktop macOS and Windows only
   assert.equal(harness.registered.length, 1)
   const definition = harness.definition
   assert.equal(definition.id, 'konata9.mode.cycle')
-  assert.equal(definition.label(), 'command')
+  assert.equal(definition.label(), 'cyclePrefixnameAction / namePlan / nameAsk / nameGoal')
   assert.deepEqual(definition.defaults, {
     'desktop:macos': { code: 'Tab', modifiers: ['shift'] },
     'desktop:windows': { code: 'Tab', modifiers: ['shift'] },
@@ -463,6 +476,79 @@ test('registers one command bound to Shift+Tab on Desktop macOS and Windows only
   assert.equal(harness.overlays.length, 1)
   assert.equal(harness.overlays[0].registration.name, 'shell.overlay')
   assert.equal(harness.toast(), null)
+})
+
+test('confirmation buttons use the host primary fill/foreground pair and a neutral cancel', async () => {
+  const harness = createHarness({ askActive: true, draft: 'ship it' })
+  await harness.press()
+  harness.state.askActive = false
+  await harness.press()
+  const create = harness.button('confirmCreate')
+  const cancel = harness.button('confirmCancel')
+  assert.equal(create.props.style.background, 'var(--dsw-alias-button-primary-fill)')
+  assert.equal(create.props.style.color, 'var(--dsw-alias-label-primary-foreground)')
+  assert.equal(cancel.props.style.background, 'var(--dsw-alias-bg-layer-1)')
+  assert.equal(cancel.props.style.color, 'var(--dsw-alias-label-primary)')
+})
+
+test('the floating overlay is frame-wide and ignores a passed session id', async () => {
+  const harness = createHarness()
+  await harness.press()
+  assert.equal(harness.toast(), 'modePlan')
+  const rendered = harness.overlays[0].component({ sessionId: 's2' })
+  assert.equal(rendered.props.role, 'status')
+  assert.equal(rendered.children[0], 'modePlan')
+})
+
+test('the floating overlay renders nothing without a main session', () => {
+  const harness = createHarness({ rows: [] })
+  assert.equal(harness.overlays[0].component(), null)
+})
+
+test('with ask and goal disabled the cycle is action -> plan -> action', async () => {
+  const harness = createHarness({ askEnabled: false, goalEnabled: false })
+  await harness.press()
+  assert.deepEqual(harness.commands, ['/plan'])
+  assert.equal(harness.toast(), 'modePlan')
+  harness.state.plan = { active: true, pending: false }
+  await harness.press()
+  assert.deepEqual(harness.commands, ['/plan', '/plan off'])
+  assert.equal(harness.toast(), 'modeAction')
+})
+
+test('with goal disabled the cycle is action -> plan -> ask -> action', async () => {
+  const harness = createHarness({ goalEnabled: false })
+  await harness.press()
+  harness.state.plan = { active: true, pending: false }
+  await harness.press()
+  assert.deepEqual(harness.commands, ['/plan', '/plan off', '/ask'])
+  assert.equal(harness.toast(), 'modeAsk')
+  harness.state.plan = { active: false, pending: false }
+  harness.state.askActive = true
+  await harness.press()
+  assert.deepEqual(harness.commands, ['/plan', '/plan off', '/ask', '/ask off'])
+  assert.equal(harness.toast(), 'modeAction')
+})
+
+test('a disabled current mode still advances to the next enabled mode', async () => {
+  const harness = createHarness({ askActive: true, askEnabled: false })
+  await harness.press()
+  assert.deepEqual(harness.commands, ['/ask off'])
+  assert.equal(harness.toast(), 'goalPrompt')
+})
+
+test('the command label lists only the enabled modes', () => {
+  const full = createHarness()
+  assert.equal(full.definition.label(), 'cyclePrefixnameAction / namePlan / nameAsk / nameGoal')
+  const trimmed = createHarness({ askEnabled: false, goalEnabled: false })
+  assert.equal(trimmed.definition.label(), 'cyclePrefixnameAction / namePlan')
+})
+
+test('the configure page is registered under the bundle row key', () => {
+  const harness = createHarness()
+  const entry = harness.slotEntries.find(row => row.registration.name === 'plugins.row.config')
+  assert.ok(entry)
+  assert.equal(entry.registration.key, '@konata9/dsh-mode-cycle#mode-cycle')
 })
 
 test('reports a refused registration instead of breaking the page', () => {

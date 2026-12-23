@@ -8,8 +8,20 @@
  * client.js and renders the mode cycle, the confirmation card and the Ask chip.
  */
 import { randomUUID } from 'node:crypto'
+import z from '@deepseek-ai/schemastery'
 
 const ASK_COMMAND = 'ask'
+
+/**
+ * Which optional modes the Shift+Tab cycle visits. Action and plan are always in
+ * the cycle and the order is fixed (action -> plan -> ask -> goal -> action);
+ * ask and goal can each be left out. Both fields are volatile so they sync to the
+ * browser and stay editable on the Configure page without a remount.
+ */
+export const Config = z.object({
+  ask: z.boolean().default(true).volatile(),
+  goal: z.boolean().default(true).volatile(),
+})
 
 /** Tools a question may not call while Ask mode is active. */
 const ASK_DENIED_TOOLS = new Set([

@@ -12,6 +12,9 @@ read-only constraints for ask mode.
 The plugin registers one command, **Cycle action / plan / ask / goal mode** (`⇧Tab` by default).
 Each press moves one step:
 
+Which modes the cycle visits is configurable: action and plan are always included, ask and goal are
+optional (see [Configuration](#configuration)). The table below shows the default, all-modes cycle.
+
 | Current mode | After `⇧Tab` | What runs                                                                                                    |
 | ------------ | ------------ | ------------------------------------------------------------------------------------------------------------ |
 | action       | plan         | `/plan`                                                                                                      |
@@ -30,8 +33,9 @@ The current mode comes from DSH's own state, not from a record this plugin keeps
 DSH's plan badge above the composer and its goal bar keep showing the state. While ask mode is
 active, a clickable **Ask** chip appears in the composer toolbar; while goal mode is active (an
 armed goal or a pending objective prompt), a clickable **Goal** chip appears there too. Click a
-chip to leave that mode. A short notice ("Mode: plan") appears at the bottom of the window on
-every switch.
+chip to leave that mode. A short notice ("Mode: plan") appears centered above the composer on
+every switch, as does the goal confirmation card. Both are floating overlays: they never change the
+page layout and wrap long text instead of clipping it.
 
 ### Ask mode (read-only)
 
@@ -87,6 +91,32 @@ Once a goal is created or confirmed it starts continuing immediately, which is h
 DSH's shortcut framework accepts a Shift-only default only on Desktop for macOS and Windows;
 Linux Desktop and every Web profile reject it. The command still exists there, just without a
 default key, and can be bound to any combination DSH allows.
+
+## Configuration
+
+Open the plugin's **Configure** page in Plugin Manager (the `dsh-mode-cycle` row) to choose which
+modes the cycle visits:
+
+- **Include Ask mode** — add the read-only Q&A mode to the cycle.
+- **Include Goal mode** — add the goal mode to the cycle.
+
+Action and plan are always in the cycle, and the order is fixed:
+action → plan → ask → goal → action. Turning both off gives action → plan → action; turning only
+goal off gives action → plan → ask → action. **Save** applies immediately (no restart); **Restore
+defaults** turns both back on. The same values can be set in the profile's `cordis.patch.yml`:
+
+```yaml
+- insert:
+    - id: mode-cycle
+      name: '@konata9/dsh-mode-cycle'
+      config:
+        ask: false
+        goal: true
+```
+
+Modes left out of the cycle can still be entered with their own slash commands (`/ask`, `/goal`);
+their toolbar chips still appear and still leave the mode, and `⇧Tab` from such a mode advances to
+the next enabled one.
 
 ## When it does not fire
 
@@ -161,7 +191,7 @@ Open **Settings → General → Edit shortcuts** (or `⌘/Ctrl+/`), find
   skips the step when they are absent.
 - The plugin uses DSH client services (`ctx.shortcuts`, `ctx.sessions`, `ctx.uiSession`,
   `ctx.remote.commands`, `ctx.remote.goals`, `ctx.remote.$on`, `ctx.on`, `ctx.locale`, `ctx.slots`)
-  and the `shell.overlay` slot, and reads the `data-composer-input`, `data-composer-card`,
+  and the `shell.overlay` and `conversation.input.left` slots, and reads the `data-composer-input`, `data-composer-card`,
   Send button `aria-label`, `data-trigger-menu` / `role="listbox"` and `data-sidebar-right-session`
   markers. Creating a goal from plain composer text relies on DSH's Enter submit gesture; all of
   these are internal APIs. `engines.dsh` is pinned to `^0.3.0-rc.4`; if a DSH update changes these

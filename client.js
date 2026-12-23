@@ -16,6 +16,12 @@ window.__ModuleLoader__.load({
     const namespace = 'konata9ModeCycle'
     const commandId = 'konata9.mode.cycle'
     const overlayId = 'konata9-mode-cycle.toast'
+    /** DOM id of the confirmation objective text, referenced by the alertdialog's aria-describedby. */
+    const OBJECTIVE_ID = 'konata9-mode-cycle-goal-objective'
+    /** The fixed cycle order; action and plan are always visited, ask and goal are configurable. */
+    const MODE_ORDER = ['action', 'plan', 'ask', 'goal']
+    /** Plugin Manager configure-page cell key: <package name>#<row id from the bundle patch>. */
+    const rowKey = '@konata9/dsh-mode-cycle#mode-cycle'
     const SHIFT_TAB = { code: 'Tab', modifiers: ['shift'] }
     const TOAST_MS = 1800
     const COMPOSER_INPUT = '[data-composer-input]'
@@ -30,7 +36,6 @@ window.__ModuleLoader__.load({
 
     const dictionaries = {
       en: {
-        command: 'Cycle action / plan / ask / goal mode',
         noSession: 'Select a session first',
         planUnavailable: 'Plan mode is not available in this session',
         modeAction: 'Mode: action',
@@ -56,9 +61,27 @@ window.__ModuleLoader__.load({
         confirmCreate: 'Create and run',
         confirmCancel: 'Cancel and clear',
         confirmHint: 'Esc or Shift+Tab again cancels',
+        cyclePrefix: 'Cycle mode: ',
+        nameAction: 'action',
+        namePlan: 'plan',
+        nameAsk: 'ask',
+        nameGoal: 'goal',
+        summary: 'Shift+Tab cycles the enabled modes.',
+        configAsk: 'Include Ask mode',
+        configAskHint: 'Add the read-only Q&A mode to the cycle. Off: the cycle skips ask.',
+        configGoal: 'Include Goal mode',
+        configGoalHint: 'Add the goal mode to the cycle. Off: the cycle skips goal.',
+        configHint:
+          'Action and plan are always in the cycle; the order is fixed: action -> plan -> ask -> goal -> action. Changes apply immediately.',
+        save: 'Save',
+        saved: 'Saved',
+        saveFailed: 'Save failed, try again.',
+        reset: 'Restore defaults',
+        loading: 'Loading configuration…',
+        unavailable: 'Configuration is not available in this profile.',
+        readonly: 'This profile does not accept configuration writes.',
       },
       zh: {
-        command: '切换 行动 / 计划 / 问答 / 目标 模式',
         noSession: '请先选择一个会话',
         planUnavailable: '当前会话不支持计划模式',
         modeAction: '模式：行动',
@@ -84,6 +107,24 @@ window.__ModuleLoader__.load({
         confirmCreate: '创建并执行',
         confirmCancel: '取消并清空',
         confirmHint: '按 Esc 或再按 Shift+Tab 取消',
+        cyclePrefix: '循环切换模式：',
+        nameAction: '行动',
+        namePlan: '计划',
+        nameAsk: '问答',
+        nameGoal: '目标',
+        summary: 'Shift+Tab 循环切换启用的模式。',
+        configAsk: '包含问答模式',
+        configAskHint: '把只读问答模式加入循环。关闭后循环跳过问答。',
+        configGoal: '包含目标模式',
+        configGoalHint: '把目标模式加入循环。关闭后循环跳过目标。',
+        configHint: '行动与计划始终在循环中，顺序固定：行动 -> 计划 -> 问答 -> 目标 -> 行动。修改即时生效。',
+        save: '保存',
+        saved: '已保存',
+        saveFailed: '保存失败，请重试。',
+        reset: '恢复默认',
+        loading: '正在读取配置…',
+        unavailable: '当前配置无法编辑。',
+        readonly: '当前配置不接受写入。',
       },
     }
 
@@ -191,12 +232,27 @@ window.__ModuleLoader__.load({
       return 'action'
     }
 
-    /** One step around the cycle. */
-    function nextMode(mode) {
-      if (mode === 'action') return 'plan'
-      if (mode === 'plan') return 'ask'
-      if (mode === 'ask') return 'goal'
+    /**
+     * One step around the cycle over the enabled modes, in the fixed MODE_ORDER.
+     * Action and plan are always enabled; ask and goal follow `enabled`. Starting
+     * from a mode that is itself disabled still advances to the next enabled one.
+     * @param mode - the mode on screen now.
+     * @param enabled - `{ ask, goal }` booleans.
+     */
+    function nextMode(mode, enabled) {
+      const start = MODE_ORDER.indexOf(mode)
+      for (let step = 1; step <= MODE_ORDER.length; step += 1) {
+        const candidate = MODE_ORDER[(start + step) % MODE_ORDER.length]
+        if (candidate === 'action' || candidate === 'plan' || enabled[candidate]) return candidate
+      }
       return 'action'
+    }
+
+    /** Read one volatile boolean config field; defaults to true before the Host hands a schema. */
+    function configFlag(config, key) {
+      const ref = config && config[key]
+      const value = ref && typeof ref.get === 'function' ? ref.get() : undefined
+      return typeof value === 'boolean' ? value : true
     }
 
     /** `/goal` reads these leading words as control verbs, so such a draft cannot be an objective. */
@@ -265,37 +321,53 @@ window.__ModuleLoader__.load({
     /** Text scale shared by the overlay surfaces and their buttons. */
     const overlayFont = { fontSize: '13px', lineHeight: '20px' }
 
-    /** Shared geometry and surface of the bottom overlays; colors come from the host theme tokens. */
+    /** Shared surface of the floating overlays; colors come from the host theme tokens. */
     const overlayBaseStyle = {
       ...overlayFont,
-      position: 'fixed',
-      left: '50%',
-      bottom: '132px',
-      transform: 'translateX(-50%)',
-      zIndex: 1000,
+      boxSizing: 'border-box',
       borderRadius: 'var(--dsw-radius-panel)',
       background: 'var(--dsw-alias-bg-layer-2)',
       border: '1px solid var(--dsw-alias-border-l2)',
       boxShadow: 'var(--dsw-elevation-prominent)',
     }
 
-    /** Toast geometry; colors come from the host theme tokens. */
-    function toastStyle(tone) {
+    /**
+     * Fixed placement of a floating overlay: centered on the composer card and sitting just above it,
+     * or viewport-centered near the bottom when the card cannot be measured. Out of flow, so it never
+     * changes the page layout.
+     */
+    function floatingStyle(anchor) {
+      return {
+        position: 'fixed',
+        zIndex: 1000,
+        left: anchor ? anchor.centerX : '50%',
+        bottom: anchor ? Math.max(8, window.innerHeight - anchor.top + 8) : 132,
+        transform: 'translateX(-50%)',
+      }
+    }
+
+    /** Toast geometry; colors come from the host theme tokens. Long text wraps instead of clipping. */
+    function toastStyle(tone, anchor) {
       return {
         ...overlayBaseStyle,
+        ...floatingStyle(anchor),
+        width: 'fit-content',
+        maxWidth: 'min(560px, calc(100vw - 32px))',
         padding: '8px 14px',
         color: tone === 'error' ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-label-primary)',
-        whiteSpace: 'nowrap',
+        whiteSpace: 'normal',
+        textAlign: 'center',
+        overflowWrap: 'anywhere',
         pointerEvents: 'none',
       }
     }
 
     /** Goal-confirmation card geometry; colors come from the host theme tokens. */
-    function confirmStyle() {
+    function confirmStyle(anchor) {
       return {
         ...overlayBaseStyle,
+        ...floatingStyle(anchor),
         width: 'min(440px, calc(100vw - 32px))',
-        boxSizing: 'border-box',
         display: 'flex',
         flexDirection: 'column',
         gap: '10px',
@@ -305,15 +377,22 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** One goal-confirmation button; the primary choice carries the brand accent border. */
-    function confirmButtonStyle(primary) {
+    /**
+     * One goal-confirmation button. The primary choice uses the host's primary-button token pair
+     * (fill + foreground), which flips correctly between light and dark; the cancel choice is a neutral
+     * outline. `hovered` swaps in the matching host hover fill.
+     */
+    function confirmButtonStyle(primary, hovered) {
+      const fill = primary ? 'var(--dsw-alias-button-primary-fill)' : 'var(--dsw-alias-bg-layer-1)'
+      const hoverFill = primary ? 'var(--dsw-alias-button-primary-hover)' : 'var(--dsw-alias-button-floating-hover)'
       return {
         ...overlayFont,
         padding: '4px 12px',
         borderRadius: 'var(--dsw-radius-sm)',
-        border: `1px solid ${primary ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-border-l2)'}`,
-        background: 'var(--dsw-alias-bg-layer-1)',
-        color: primary ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-label-primary)',
+        border: `1px solid ${primary ? 'var(--dsw-alias-button-primary-fill)' : 'var(--dsw-alias-border-l2)'}`,
+        background: hovered ? hoverFill : fill,
+        color: primary ? 'var(--dsw-alias-label-primary-foreground)' : 'var(--dsw-alias-label-primary)',
+        fontWeight: primary ? 500 : 400,
         cursor: 'pointer',
       }
     }
@@ -436,10 +515,166 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** Configure-page form styles; colors come from the host theme tokens. */
+    const configFormStyles = {
+      wrap: { display: 'flex', flexDirection: 'column', gap: '12px', color: 'var(--dsw-alias-label-primary)' },
+      check: { display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' },
+      stack: { display: 'flex', flexDirection: 'column', gap: '6px' },
+      row: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' },
+      button: {
+        padding: '6px 12px',
+        borderRadius: 'var(--dsw-radius-sm)',
+        font: 'inherit',
+        border: '1px solid var(--dsw-alias-border-l2)',
+        background: 'var(--dsw-alias-bg-layer-2)',
+        color: 'var(--dsw-alias-label-primary)',
+      },
+      hint: { fontSize: '12px', color: 'var(--dsw-alias-label-secondary)', margin: 0 },
+      buttonFor(off) {
+        return { ...configFormStyles.button, cursor: off ? 'default' : 'pointer', opacity: off ? 0.6 : 1 }
+      },
+    }
+
+    /** One hint line of the Configure page, when it has text. */
+    function ConfigHint(props) {
+      return props.text ? React.createElement('p', { style: configFormStyles.hint }, props.text) : null
+    }
+
+    /** One labeled checkbox row with its hint. */
+    function ConfigCheckField(props) {
+      return React.createElement(
+        'div',
+        { style: configFormStyles.stack },
+        React.createElement(
+          'label',
+          { style: configFormStyles.check },
+          React.createElement('input', {
+            type: 'checkbox',
+            checked: props.checked,
+            disabled: props.disabled,
+            onChange: props.onChange,
+          }),
+          React.createElement('span', null, props.label),
+        ),
+        React.createElement(ConfigHint, { text: props.hint }),
+      )
+    }
+
+    /** The plugin's Configure page, rendered by Plugin Manager into plugins.row.config. */
+    function ConfigPage(props) {
+      const t = props.translate
+      props.useLocale(snapshot => snapshot.revision)
+      const form = props.form
+      const state = form && form.state
+      const value = state && state.value ? state.value : {}
+      const acceptedAsk = typeof value.ask === 'boolean' ? value.ask : true
+      const acceptedGoal = typeof value.goal === 'boolean' ? value.goal : true
+      const [draftAsk, setDraftAsk] = React.useState(acceptedAsk)
+      const [draftGoal, setDraftGoal] = React.useState(acceptedGoal)
+      const [status, setStatus] = React.useState('idle')
+      React.useEffect(() => setDraftAsk(acceptedAsk), [acceptedAsk])
+      React.useEffect(() => setDraftGoal(acceptedGoal), [acceptedGoal])
+      if (props.view === 'summary') return React.createElement('span', null, t('summary'))
+      if (!form || !state) return React.createElement('p', { style: configFormStyles.wrap }, t('unavailable'))
+      if (state.status === 'loading') return React.createElement('p', { style: configFormStyles.wrap }, t('loading'))
+      if (state.status === 'unavailable')
+        return React.createElement('p', { style: configFormStyles.wrap }, t('unavailable'))
+      const locked = !state.writable || status === 'saving'
+      const changed = draftAsk !== acceptedAsk || draftGoal !== acceptedGoal
+      const submit = ops => {
+        setStatus('saving')
+        Promise.resolve()
+          .then(() => form.mutate(ops, state.revision))
+          .then(ok => setStatus(ok ? 'saved' : 'failed'))
+          .catch(() => setStatus('failed'))
+      }
+      const save = () => {
+        const ops = []
+        if (draftAsk !== acceptedAsk) ops.push({ op: 'set', path: ['ask'], value: draftAsk })
+        if (draftGoal !== acceptedGoal) ops.push({ op: 'set', path: ['goal'], value: draftGoal })
+        if (ops.length > 0) submit(ops)
+      }
+      const reset = () =>
+        submit([
+          { op: 'unset', path: ['ask'] },
+          { op: 'unset', path: ['goal'] },
+        ])
+      const statusText =
+        status === 'saved' ? t('saved') : status === 'failed' ? t('saveFailed') : state.writable ? '' : t('readonly')
+      const statusColor =
+        status === 'failed'
+          ? 'var(--dsw-alias-state-error-primary)'
+          : status === 'saved'
+            ? 'var(--dsw-alias-state-success-primary)'
+            : 'var(--dsw-alias-label-secondary)'
+      return React.createElement(
+        'div',
+        { style: configFormStyles.wrap },
+        React.createElement(ConfigCheckField, {
+          label: t('configAsk'),
+          checked: draftAsk,
+          disabled: locked,
+          onChange: event => {
+            setDraftAsk(event.target.checked)
+            setStatus('idle')
+          },
+          hint: t('configAskHint'),
+        }),
+        React.createElement(ConfigCheckField, {
+          label: t('configGoal'),
+          checked: draftGoal,
+          disabled: locked,
+          onChange: event => {
+            setDraftGoal(event.target.checked)
+            setStatus('idle')
+          },
+          hint: t('configGoalHint'),
+        }),
+        React.createElement(
+          'div',
+          { style: configFormStyles.row },
+          React.createElement(
+            'button',
+            {
+              type: 'button',
+              style: configFormStyles.buttonFor(locked || !changed),
+              disabled: locked || !changed,
+              onClick: save,
+            },
+            t('save'),
+          ),
+          React.createElement(
+            'button',
+            { type: 'button', style: configFormStyles.buttonFor(locked), disabled: locked, onClick: reset },
+            t('reset'),
+          ),
+          statusText
+            ? React.createElement(
+                'span',
+                { style: { ...configFormStyles.hint, color: statusColor }, role: 'status' },
+                statusText,
+              )
+            : null,
+        ),
+        React.createElement(ConfigHint, { text: t('configHint') }),
+      )
+    }
+
     return {
       inject: ['locale', 'shortcuts', 'slots', 'sessions', 'remote', 'remote.commands', 'remote.goals', 'uiSession'],
-      apply(ctx) {
+      apply(ctx, config) {
         const t = ctx.locale.bind(namespace)
+        /** Which optional modes the cycle visits right now, read live from the volatile config. */
+        const enabledModes = () => ({ ask: configFlag(config, 'ask'), goal: configFlag(config, 'goal') })
+        /** The command label lists the enabled modes in cycle order. */
+        const cycleLabel = () => {
+          const enabled = enabledModes()
+          const names = { action: t('nameAction'), plan: t('namePlan'), ask: t('nameAsk'), goal: t('nameGoal') }
+          const list = MODE_ORDER.filter(mode => mode === 'action' || mode === 'plan' || enabled[mode]).map(
+            mode => names[mode],
+          )
+          return `${t('cyclePrefix')}${list.join(' / ')}`
+        }
         const toasts = createToastStore()
         /** The one pending goal confirmation: the objective the user is deciding whether to run. */
         const confirmations = createSignalStore()
@@ -612,6 +847,8 @@ window.__ModuleLoader__.load({
             const created = await createGoal(confirmation.sessionId, confirmation.objective)
             if (!created.ok) {
               toasts.push(created.reason, 'error')
+              // The card is already gone; hand the keyboard back so focus does not fall to <body>.
+              focusComposer()
               return
             }
             finishGoal(confirmation.sessionId, confirmation.input, confirmation.draft)
@@ -679,8 +916,10 @@ window.__ModuleLoader__.load({
           return { ok: true, text: t('goalReady') }
         }
 
-        /** Enter plan mode: leave any running goal first, then /plan. */
+        /** Enter plan mode: leave ask and any running goal first, then /plan. */
         const enterPlan = async (sessionId, state) => {
+          const leftAsk = await leaveAsk(sessionId, state.askActive)
+          if (!leftAsk.ok) return { ok: false, reason: leftAsk.reason }
           // A goal whose activation read failed may still be armed; plan mode keeps one mode at a time.
           const left = await leaveGoal(sessionId, state.goal)
           const entered = left.ok ? await runCommand(sessionId, '/plan') : left
@@ -708,8 +947,11 @@ window.__ModuleLoader__.load({
           return left.ok ? enterGoal(sessionId, state) : left
         }
 
-        /** Enter action mode: leave plan and goal, then resolve any pending objective prompt. */
+        /** Enter action mode: leave ask, plan and goal, then resolve any pending objective prompt. */
         const enterAction = async (sessionId, state, draft, promptPending) => {
+          // With goal left out of the cycle, ask can step straight to action; leave it too.
+          const leftAsk = await leaveAsk(sessionId, state.askActive)
+          if (!leftAsk.ok) return { ok: false, reason: leftAsk.reason }
           const left = await leavePlan(sessionId, state.plan)
           const gone = left.ok ? await leaveGoal(sessionId, state.goal) : left
           if (!gone.ok) return { ok: false, reason: gone.reason }
@@ -748,7 +990,7 @@ window.__ModuleLoader__.load({
             if (state.askActive) goalPrompts.delete(sessionId)
             const draft = draftOf(state.input)
             const promptPending = goalPrompts.has(sessionId) || (state.goal === undefined && isGoalPromptText(draft))
-            const target = nextMode(modeOf(state.plan, state.askActive, state.goal, promptPending))
+            const target = nextMode(modeOf(state.plan, state.askActive, state.goal, promptPending), enabledModes())
             let entered
             if (target === 'plan') entered = await enterPlan(sessionId, state)
             else if (target === 'ask') entered = await enterAsk(sessionId, state)
@@ -837,7 +1079,7 @@ window.__ModuleLoader__.load({
           try {
             return ctx.shortcuts.register({
               id: commandId,
-              label: () => t('command'),
+              label: () => cycleLabel(),
               aliases: ['mode', 'plan', 'ask', 'goal', 'action', 'cycle mode', '切换模式', '问答'],
               defaults: { 'desktop:macos': SHIFT_TAB, 'desktop:windows': SHIFT_TAB },
               regions: ['page', 'editable'],
@@ -888,29 +1130,92 @@ window.__ModuleLoader__.load({
           }
         }, 'mode-cycle: goal submission')
 
+        /**
+         * Measure the main composer card so a floating overlay can center on it and sit just above it.
+         * Re-measures on window resize and whenever the card changes height (draft lines, attachments).
+         * Returns `{ centerX, top }` in viewport coordinates, or null when no main card is on screen.
+         */
+        const useComposerAnchor = active => {
+          const [anchor, setAnchor] = React.useState(null)
+          React.useEffect(() => {
+            if (!active || typeof document === 'undefined') return undefined
+            const findCard = () => {
+              for (const card of document.querySelectorAll(COMPOSER_CARD)) {
+                if (typeof card.closest === 'function' && card.closest(SIDE_CONVERSATION)) continue
+                return card
+              }
+              return null
+            }
+            const measure = () => {
+              const card = findCard()
+              if (!card || typeof card.getBoundingClientRect !== 'function') {
+                setAnchor(null)
+                return
+              }
+              const box = card.getBoundingClientRect()
+              // A hidden or zero-sized card (e.g. a freshly opened window) gives no usable anchor.
+              if (!(box.width > 0)) {
+                setAnchor(null)
+                return
+              }
+              const centerX = box.left + box.width / 2
+              const top = box.top
+              setAnchor(prev => (prev && prev.centerX === centerX && prev.top === top ? prev : { centerX, top }))
+            }
+            measure()
+            window.addEventListener('resize', measure)
+            const card = findCard()
+            const observer = typeof ResizeObserver !== 'undefined' && card ? new ResizeObserver(measure) : null
+            if (observer && card) observer.observe(card)
+            return () => {
+              window.removeEventListener('resize', measure)
+              if (observer) observer.disconnect()
+            }
+          }, [active])
+          return anchor
+        }
+
+        /** Floating overlay in shell.overlay: toast and goal confirmation, centered above the composer. */
         const ModeOverlay = () => {
           const [notice, setNotice] = React.useState(() => toasts.get())
           const [confirmation, setConfirmation] = React.useState(() => confirmations.get())
+          const [, setSessionTick] = React.useState(0)
+          const [hovered, setHovered] = React.useState(null)
           React.useEffect(() => toasts.subscribe(() => setNotice(toasts.get())), [])
           React.useEffect(() => confirmations.subscribe(() => setConfirmation(confirmations.get())), [])
+          React.useEffect(() => ctx.sessions.list.subscribe(() => setSessionTick(tick => tick + 1)), [])
           React.useEffect(() => {
             if (notice === null || confirmation !== null) return undefined
             const timer = setTimeout(() => toasts.clear(), TOAST_MS)
             return () => clearTimeout(timer)
           }, [notice, confirmation])
+          const session = mainSession()
+          const anchor = useComposerAnchor(session !== undefined && (notice !== null || confirmation !== null))
+          // The floating layer is frame-wide; show the overlay only for the main conversation.
+          if (session === undefined) return null
           if (confirmation !== null) {
+            if (confirmation.sessionId !== session.id) return null
             return React.createElement(
               'div',
-              { role: 'alertdialog', 'aria-label': t('confirmTitle'), style: confirmStyle() },
+              {
+                role: 'alertdialog',
+                'aria-label': t('confirmTitle'),
+                'aria-describedby': OBJECTIVE_ID,
+                style: confirmStyle(anchor),
+              },
               React.createElement('div', { style: { fontWeight: 600 } }, t('confirmTitle')),
               React.createElement(
                 'div',
                 {
+                  id: OBJECTIVE_ID,
+                  title: confirmation.objective,
                   style: {
                     color: 'var(--dsw-alias-label-secondary)',
-                    whiteSpace: 'nowrap',
+                    display: '-webkit-box',
+                    WebkitLineClamp: 2,
+                    WebkitBoxOrient: 'vertical',
                     overflow: 'hidden',
-                    textOverflow: 'ellipsis',
+                    wordBreak: 'break-word',
                   },
                 },
                 confirmation.objective,
@@ -922,8 +1227,10 @@ window.__ModuleLoader__.load({
                   'button',
                   {
                     type: 'button',
-                    style: confirmButtonStyle(true),
+                    style: confirmButtonStyle(true, hovered === 'create'),
                     onClick: () => confirmGoal(confirmation),
+                    onMouseEnter: () => setHovered('create'),
+                    onMouseLeave: () => setHovered(null),
                   },
                   t('confirmCreate'),
                 ),
@@ -932,8 +1239,10 @@ window.__ModuleLoader__.load({
                   {
                     type: 'button',
                     autoFocus: true,
-                    style: confirmButtonStyle(false),
+                    style: confirmButtonStyle(false, hovered === 'cancel'),
                     onClick: () => cancelGoal(confirmation),
+                    onMouseEnter: () => setHovered('cancel'),
+                    onMouseLeave: () => setHovered(null),
                   },
                   t('confirmCancel'),
                 ),
@@ -948,7 +1257,7 @@ window.__ModuleLoader__.load({
           if (notice === null) return null
           return React.createElement(
             'div',
-            { key: notice.seq, role: 'status', style: toastStyle(notice.tone) },
+            { key: notice.seq, role: 'status', title: notice.text, style: toastStyle(notice.tone, anchor) },
             notice.text,
           )
         }
@@ -958,7 +1267,7 @@ window.__ModuleLoader__.load({
             ctx.slots.inject('shell.overlay', () =>
               ctx.slots.register({ name: 'shell.overlay', id: overlayId, order: 200 }, ModeOverlay),
             ),
-          'mode-cycle: overlay',
+          'mode-cycle: floating overlay',
         )
 
         /** Composer toolbar chip: visible only while the ask projection reports Ask mode. */
@@ -1056,6 +1365,22 @@ window.__ModuleLoader__.load({
               ),
             ),
           'mode-cycle: goal chip',
+        )
+
+        ctx.effect(
+          () =>
+            ctx.slots.inject('plugins.row.config', () =>
+              ctx.slots.register(
+                {
+                  name: 'plugins.row.config',
+                  key: rowKey,
+                  locale: namespace,
+                  inject: () => ({ translate: t, hooks: { locale: ctx.locale } }),
+                },
+                ConfigPage,
+              ),
+            ),
+          'mode-cycle: config page',
         )
       },
     }
