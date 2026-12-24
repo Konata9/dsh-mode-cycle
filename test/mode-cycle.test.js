@@ -88,11 +88,6 @@ function nodesOf(tree, out = []) {
   return out
 }
 
-/** The rendered button whose text is `label`. */
-function buttonOf(tree, label) {
-  return nodesOf(tree).find(node => node.type === 'button' && node.children.includes(label))
-}
-
 /** The single svg icon inside a chip, if there is one. */
 function svgOfChip(tree) {
   return nodesOf(tree).find(node => node.type === 'svg')
@@ -331,15 +326,6 @@ function createHarness(options = {}) {
       const rendered = harness.overlay()
       return rendered !== null && rendered.props.role === 'status' ? rendered.children[0] : null
     },
-    /** The rendered confirmation card, or null. */
-    confirmation() {
-      const rendered = harness.overlay()
-      return rendered !== null && rendered.props.role === 'alertdialog' ? rendered : null
-    },
-    /** The button of the rendered confirmation card with the given label. */
-    button(label) {
-      return buttonOf(harness.overlay(), label)
-    },
     /** Deliver one event to every `ctx.remote.$on` / `ctx.on` subscriber of that key. */
     emit(key, event = {}) {
       for (const listener of [...eventSet(key)]) listener(event)
@@ -358,10 +344,6 @@ function createHarness(options = {}) {
     setRows(rows) {
       state.rows = rows
       for (const listener of [...listListeners]) listener()
-    },
-    /** Deliver an Escape keydown to the document capture listener. */
-    escape() {
-      return dispatch('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} })
     },
     /** Deliver a document-level keydown to every capture listener. */
     keydown(fields = {}) {
@@ -549,19 +531,6 @@ test('registers one command bound to Shift+Tab on Desktop macOS and Windows only
   assert.equal(harness.overlays[0].registration.name, 'shell.overlay')
 })
 
-test('confirmation buttons use the host primary fill/foreground pair and a neutral cancel', async () => {
-  const harness = createHarness({ askActive: true, draft: 'ship it' })
-  await harness.press()
-  harness.state.askActive = false
-  await harness.press()
-  const create = harness.button('confirmCreate')
-  const cancel = harness.button('confirmCancel')
-  assert.equal(create.props.style.background, 'var(--dsw-alias-button-primary-fill)')
-  assert.equal(create.props.style.color, 'var(--dsw-alias-label-primary-foreground)')
-  assert.equal(cancel.props.style.background, 'var(--dsw-alias-bg-layer-1)')
-  assert.equal(cancel.props.style.color, 'var(--dsw-alias-label-primary)')
-})
-
 test('the floating overlay is frame-wide and ignores a passed session id', async () => {
   const harness = createHarness()
   await harness.press()
@@ -691,131 +660,88 @@ test('ask -> goal keeps an already armed goal running', async () => {
   assert.equal(harness.toast(), 'modeGoal')
 })
 
-test('leaving the draft goal asks first, then creates it on confirm', async () => {
+test('leaving the goal prompt keeps the draft and creates nothing', async () => {
   const harness = createHarness({
     askActive: true,
     draft: '  ship it  ',
     create: () => ({ ok: true, value: { ref: { id: 'g2', revision: 1 } } }),
   })
   await harness.press()
+  assert.deepEqual(harness.commands, ['/ask off'])
+  assert.equal(harness.toast(), 'goalReady')
   harness.state.askActive = false
   await harness.press()
   assert.deepEqual(harness.commands, ['/ask off'])
   assert.deepEqual(harness.goalCreates, [])
   assert.deepEqual(harness.draftWrites, [])
-  assert.equal(harness.confirmation().props.role, 'alertdialog')
-  assert.equal(harness.toast(), null)
-  await harness.button('confirmCreate').props.onClick()
-  await flush()
-  assert.deepEqual(harness.goalCreates, [{ objective: 'ship it' }])
-  assert.deepEqual(harness.draftWrites, [''])
-  assert.equal(harness.confirmation(), null)
-  assert.equal(harness.toast(), 'modeGoal')
+  assert.equal(harness.state.draft, '  ship it  ')
+  assert.equal(harness.toast(), 'modeActionKept')
 })
 
-test('cancelling the goal confirmation clears the draft and enters action', async () => {
-  const harness = createHarness({
-    askActive: true,
-    draft: 'ship it',
-    create: () => ({ ok: true, value: { ref: { id: 'g2', revision: 1 } } }),
-  })
+test('leaving the goal prompt keeps every draft that is not a bare /goal command line', async () => {
+  for (const draft of ['ship it', '/goal 修好登录', '/目标 修好登录', '/plan', '  ']) {
+    const harness = createHarness({
+      askActive: true,
+      draft,
+      create: () => ({ ok: true, value: { ref: { id: 'g2', revision: 1 } } }),
+    })
+    await harness.press()
+    harness.state.askActive = false
+    await harness.press()
+    assert.deepEqual(harness.goalCreates, [], draft)
+    assert.deepEqual(harness.draftWrites, [], draft)
+    assert.equal(harness.state.draft, draft, draft)
+    assert.equal(harness.toast(), draft.trim().length > 0 ? 'modeActionKept' : 'modeAction', draft)
+  }
+})
+
+test('leaving the goal prompt still clears a /goal command line without an objective', async () => {
+  for (const draft of ['/goal ', '/goal', '  /goal  ', '/目标', '/goal clear', '/goal edit 修好登录']) {
+    const harness = createHarness({
+      askActive: true,
+      draft,
+      create: () => ({ ok: true, value: { ref: { id: 'g2', revision: 1 } } }),
+    })
+    await harness.press()
+    assert.equal(harness.toast(), 'goalPrompt', draft)
+    harness.state.askActive = false
+    await harness.press()
+    assert.deepEqual(harness.goalCreates, [], draft)
+    assert.deepEqual(harness.draftWrites, [''], draft)
+    assert.equal(harness.state.draft, '', draft)
+    assert.equal(harness.toast(), 'modeAction', draft)
+    // The cleared line no longer counts as goal mode, so the cycle moves on to plan.
+    await harness.press()
+    assert.deepEqual(harness.commands, ['/ask off', '/plan'], draft)
+  }
+})
+
+test('the press after leaving goal goes to plan with the draft intact', async () => {
+  const harness = createHarness({ askActive: true, draft: 'ship it' })
   await harness.press()
   harness.state.askActive = false
   await harness.press()
-  assert.ok(harness.confirmation())
-  harness.button('confirmCancel').props.onClick()
-  await flush()
-  assert.deepEqual(harness.goalCreates, [])
-  assert.deepEqual(harness.draftWrites, [''])
-  assert.equal(harness.confirmation(), null)
-  assert.equal(harness.toast(), 'modeAction')
+  assert.equal(harness.toast(), 'modeActionKept')
   await harness.press()
   assert.deepEqual(harness.commands, ['/ask off', '/plan'])
+  assert.equal(harness.state.draft, 'ship it')
+  assert.equal(harness.toast(), 'modePlan')
 })
 
-test('pressing Shift+Tab while the goal confirmation is open cancels it', async () => {
-  const harness = createHarness({ askActive: true, draft: 'ship it' })
+test('a draft typed into the goal prompt survives leaving it', async () => {
+  const harness = createHarness({ askActive: true, draft: '' })
   await harness.press()
   harness.state.askActive = false
+  harness.state.draft = '/goal 修好登录'
   await harness.press()
-  assert.ok(harness.confirmation())
-  await harness.press()
-  assert.deepEqual(harness.goalCreates, [])
-  assert.deepEqual(harness.draftWrites, [''])
-  assert.equal(harness.confirmation(), null)
-  assert.equal(harness.toast(), 'modeAction')
-})
-
-test('Escape cancels the goal confirmation', async () => {
-  const harness = createHarness({ askActive: true, draft: 'ship it' })
-  await harness.press()
-  harness.state.askActive = false
-  await harness.press()
-  assert.ok(harness.confirmation())
-  harness.escape()
-  await flush()
-  assert.deepEqual(harness.goalCreates, [])
-  assert.deepEqual(harness.draftWrites, [''])
-  assert.equal(harness.confirmation(), null)
-  assert.equal(harness.toast(), 'modeAction')
-})
-
-test('a failed confirmation keeps the draft and reports the reason', async () => {
-  const harness = createHarness({
-    askActive: true,
-    draft: 'ship it',
-    create: () => ({ ok: false, error: { code: 'GOAL_ALREADY_EXISTS', message: 'exists' } }),
-  })
-  await harness.press()
-  harness.state.askActive = false
-  await harness.press()
-  await harness.button('confirmCreate').props.onClick()
-  await flush()
-  assert.deepEqual(harness.draftWrites, [])
-  assert.equal(harness.confirmation(), null)
-  assert.equal(harness.toast(), 'exists (GOAL_ALREADY_EXISTS)')
-})
-
-test('switching sessions dismisses the goal confirmation without executing it', async () => {
-  const harness = createHarness({ askActive: true, draft: 'ship it' })
-  await harness.press()
-  harness.state.askActive = false
-  await harness.press()
-  assert.ok(harness.confirmation())
-  harness.setRows([{ id: 's2', retainedBy: { mainView: 1 } }])
-  assert.equal(harness.confirmation(), null)
-  assert.deepEqual(harness.goalCreates, [])
-  harness.setRows([{ id: 's1', retainedBy: { mainView: 1 } }])
-  await harness.press()
-  assert.ok(harness.confirmation())
-})
-
-test('confirming falls back to /goal when the goal Remote has no create', async () => {
-  const harness = createHarness({ askActive: true, draft: 'ship it' })
-  await harness.press()
-  harness.state.askActive = false
-  await harness.press()
-  await harness.button('confirmCreate').props.onClick()
-  await flush()
-  assert.deepEqual(harness.commands, ['/ask off', '/goal ship it'])
-  assert.deepEqual(harness.draftWrites, [''])
-  assert.equal(harness.toast(), 'modeGoal')
-})
-
-test('a draft that /goal would read as a control verb is refused and kept', async () => {
-  const harness = createHarness({ askActive: true, draft: 'edit the docs' })
-  await harness.press()
-  harness.state.askActive = false
-  await harness.press()
-  await harness.button('confirmCreate').props.onClick()
-  await flush()
   assert.deepEqual(harness.commands, ['/ask off'])
+  assert.deepEqual(harness.goalCreates, [])
   assert.deepEqual(harness.draftWrites, [])
-  assert.equal(harness.toast(), 'goalReserved')
-  assert.equal(harness.confirmation(), null)
+  assert.equal(harness.state.draft, '/goal 修好登录')
+  assert.equal(harness.toast(), 'modeActionKept')
 })
 
-test('leaving the goal prompt for action clears the composer and does not go back to plan', async () => {
+test('leaving the empty goal prompt enters action without touching the composer', async () => {
   const harness = createHarness({ askActive: true, draft: '   ' })
   await harness.press()
   assert.deepEqual(harness.commands, ['/ask off'])
@@ -824,23 +750,38 @@ test('leaving the goal prompt for action clears the composer and does not go bac
   harness.state.askActive = false
   await harness.press()
   assert.deepEqual(harness.commands, ['/ask off'])
-  assert.deepEqual(harness.draftWrites, [''])
+  assert.deepEqual(harness.draftWrites, [])
   assert.equal(harness.toast(), 'modeAction')
   await harness.press()
   assert.deepEqual(harness.commands, ['/ask off', '/plan'])
   assert.equal(harness.toast(), 'modePlan')
 })
 
-test('leaving the goal prompt with an objective asks instead of clearing', async () => {
-  const harness = createHarness({ askActive: true, draft: '' })
+test('Enter falls back to /goal when the goal Remote has no create', async () => {
+  const harness = createHarness({ askActive: true, draft: 'ship it' })
   await harness.press()
   harness.state.askActive = false
-  harness.state.draft = '/goal 修好登录'
-  await harness.press()
-  assert.deepEqual(harness.commands, ['/ask off'])
-  assert.deepEqual(harness.draftWrites, [])
-  assert.ok(harness.confirmation())
-  assert.equal(harness.toast(), null)
+  const event = harness.keydown()
+  await flush()
+  assert.equal(event.defaultPrevented, true)
+  assert.deepEqual(harness.commands, ['/ask off', '/goal ship it'])
+  assert.deepEqual(harness.draftWrites, [''])
+  assert.equal(harness.toast(), 'modeGoal')
+})
+
+test('a draft that /goal would read as a control verb is refused and kept', async () => {
+  for (const draft of ['edit', 'edit the docs']) {
+    const harness = createHarness({ askActive: true, draft })
+    await harness.press()
+    harness.state.askActive = false
+    const event = harness.keydown()
+    await flush()
+    assert.equal(event.defaultPrevented, true, draft)
+    assert.deepEqual(harness.commands, ['/ask off'], draft)
+    assert.deepEqual(harness.draftWrites, [], draft)
+    assert.equal(harness.state.draft, draft, draft)
+    assert.equal(harness.toast(), 'goalReserved', draft)
+  }
 })
 
 test('a claimed command line still belongs to the cycle keystroke', () => {
@@ -884,38 +825,29 @@ test('a draft that is only a slash-command token is never turned into a goal', a
   }
 })
 
-test('a /goal command draft uses its objective, not the command token', async () => {
-  const harness = createHarness({
-    askActive: true,
-    draft: '/goal 修好登录',
-    create: () => ({ ok: true, value: { ref: { id: 'g2', revision: 1 } } }),
-  })
-  await harness.press()
-  assert.deepEqual(harness.commands, ['/ask off'])
-  assert.deepEqual(harness.goalCreates, [])
-  assert.equal(harness.toast(), 'goalReady')
-  harness.state.askActive = false
-  await harness.press()
-  await harness.button('confirmCreate').props.onClick()
-  await flush()
-  assert.deepEqual(harness.goalCreates, [{ objective: '修好登录' }])
-  assert.deepEqual(harness.draftWrites, [''])
-  assert.equal(harness.toast(), 'modeGoal')
-})
-
-test('a /目标 command draft also uses its objective', async () => {
-  const harness = createHarness({
-    askActive: true,
-    draft: '/目标 修好登录',
-    create: () => ({ ok: true, value: { ref: { id: 'g2', revision: 1 } } }),
-  })
-  await harness.press()
-  assert.equal(harness.toast(), 'goalReady')
-  harness.state.askActive = false
-  await harness.press()
-  await harness.button('confirmCreate').props.onClick()
-  await flush()
-  assert.deepEqual(harness.goalCreates, [{ objective: '修好登录' }])
+test('a /goal command draft is left to the native command and kept when leaving goal', async () => {
+  for (const draft of ['/goal 修好登录', '/目标 修好登录']) {
+    const harness = createHarness({
+      askActive: true,
+      draft,
+      create: () => ({ ok: true, value: { ref: { id: 'g2', revision: 1 } } }),
+    })
+    await harness.press()
+    assert.deepEqual(harness.commands, ['/ask off'], draft)
+    assert.deepEqual(harness.goalCreates, [], draft)
+    assert.equal(harness.toast(), 'goalReady', draft)
+    harness.state.askActive = false
+    // A slash-command draft is the Host's own command line: the plugin never claims Enter for it.
+    const event = harness.keydown()
+    await flush()
+    assert.equal(event.defaultPrevented, false, draft)
+    assert.deepEqual(harness.goalCreates, [], draft)
+    await harness.press()
+    assert.deepEqual(harness.goalCreates, [], draft)
+    assert.deepEqual(harness.draftWrites, [], draft)
+    assert.equal(harness.state.draft, draft, draft)
+    assert.equal(harness.toast(), 'modeActionKept', draft)
+  }
 })
 
 test('a /goal control command in the draft is not created as a goal', async () => {
@@ -1040,34 +972,6 @@ test('ignores a second press while a switch is in flight', async () => {
   await flush()
   assert.deepEqual(harness.commands, ['/plan'])
   assert.equal(harness.toast(), 'modePlan')
-})
-
-test('a bare edit draft is reserved and kept when falling back to /goal', async () => {
-  const harness = createHarness({ askActive: true, draft: 'edit' })
-  await harness.press()
-  harness.state.askActive = false
-  await harness.press()
-  assert.ok(harness.confirmation())
-  await harness.button('confirmCreate').props.onClick()
-  await flush()
-  assert.deepEqual(harness.commands, ['/ask off'])
-  assert.deepEqual(harness.draftWrites, [])
-  assert.equal(harness.toast(), 'goalReserved')
-  assert.equal(harness.confirmation(), null)
-})
-
-test('Escape passes to an open modal instead of cancelling the confirmation', async () => {
-  const harness = createHarness({ askActive: true, draft: 'ship it' })
-  await harness.press()
-  harness.state.askActive = false
-  await harness.press()
-  assert.ok(harness.confirmation())
-  harness.state.modalOpen = true
-  harness.escape()
-  await flush()
-  assert.ok(harness.confirmation())
-  assert.deepEqual(harness.draftWrites, [])
-  assert.deepEqual(harness.goalCreates, [])
 })
 
 test('the ask chip is registered and leaves ask mode when clicked', async () => {
@@ -1378,7 +1282,7 @@ test('the goal chip is registered and appears while a goal objective is pending'
   assert.equal(harness.toast(), 'modeAction')
 })
 
-test('clicking the goal chip with a pending draft still asks for confirmation', async () => {
+test('clicking the goal chip with a pending draft leaves goal and keeps the draft', async () => {
   const harness = createHarness({ askActive: true })
   await harness.press()
   harness.state.askActive = false
@@ -1386,8 +1290,10 @@ test('clicking the goal chip with a pending draft still asks for confirmation', 
   const chip = harness.goalChip()
   chip.props.onClick()
   await flush()
-  assert.ok(harness.confirmation())
   assert.deepEqual(harness.goalCreates, [])
+  assert.deepEqual(harness.draftWrites, [])
+  assert.equal(harness.state.draft, 'ship it')
+  assert.equal(harness.toast(), 'modeActionKept')
 })
 
 test('the goal chip is hidden when plan, ask or a non-armed goal owns the mode', () => {
@@ -1551,14 +1457,14 @@ test('an unmounted overlay unsubscribes from the toast store and the session lis
   const ui = mount(() => harness.overlay())
   try {
     await ui.settle()
-    assert.equal(harness.listSubscribers(), 2)
+    assert.equal(harness.listSubscribers(), 1)
     await harness.press()
     await ui.settle()
     assert.equal(ui.tree.props.role, 'status')
   } finally {
     ui.restore()
   }
-  assert.equal(harness.listSubscribers(), 1)
+  assert.equal(harness.listSubscribers(), 0)
 
   // A new toast and a session-list change must not reach the unmounted overlay.
   await harness.press()
@@ -1635,51 +1541,6 @@ test('a refused leave aborts the switch before the next command', async () => {
   }
 })
 
-test('a confirmation button that outlives its cancelled card does nothing', async () => {
-  const harness = createHarness({
-    askActive: true,
-    draft: 'ship it',
-    create: () => ({ ok: true, value: { ref: { id: 'g2', revision: 1 } } }),
-  })
-  await harness.press()
-  harness.state.askActive = false
-  await harness.press()
-  const create = harness.button('confirmCreate')
-  const cancel = harness.button('confirmCancel')
-  assert.ok(create && cancel)
-
-  harness.escape()
-  await flush()
-  assert.equal(harness.confirmation(), null)
-  assert.deepEqual(harness.draftWrites, [''])
-
-  create.props.onClick()
-  cancel.props.onClick()
-  await flush()
-  assert.deepEqual(harness.goalCreates, [])
-  assert.deepEqual(harness.draftWrites, [''])
-  assert.equal(harness.toast(), 'modeAction')
-})
-
-test('a confirmation dismissed by a session switch ignores its buttons', async () => {
-  const harness = createHarness({ askActive: true, draft: 'ship it' })
-  await harness.press()
-  harness.state.askActive = false
-  await harness.press()
-  const create = harness.button('confirmCreate')
-  const cancel = harness.button('confirmCancel')
-  assert.ok(create && cancel)
-
-  harness.setRows([{ id: 's2', retainedBy: { mainView: 1 } }])
-  assert.equal(harness.confirmation(), null)
-
-  create.props.onClick()
-  cancel.props.onClick()
-  await flush()
-  assert.deepEqual(harness.commands, ['/ask off'])
-  assert.deepEqual(harness.draftWrites, [])
-})
-
 test('a thrown Remote call reports its message and changes nothing else', async () => {
   const commandHarness = createHarness({
     commands: {
@@ -1701,8 +1562,7 @@ test('a thrown Remote call reports its message and changes nothing else', async 
   })
   await goalHarness.press()
   goalHarness.state.askActive = false
-  await goalHarness.press()
-  await goalHarness.button('confirmCreate').props.onClick()
+  goalHarness.keydown()
   await flush()
   assert.deepEqual(goalHarness.draftWrites, [])
   assert.equal(goalHarness.toast(), 'goal service offline')

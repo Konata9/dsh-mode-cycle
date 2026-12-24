@@ -5,7 +5,7 @@
  * session event type (an out-of-tree plugin cannot extend the log vocabulary).
  * While it is active an `ask:policy` prompt section explains the stance and a
  * monotonic tool guard denies state-changing tools. The client half lives in
- * client.js and renders the mode cycle, the confirmation card and the Ask chip.
+ * client.js and renders the mode cycle, the mode notices and the Ask chip.
  */
 import { randomUUID } from 'node:crypto'
 import z from '@deepseek-ai/schemastery'

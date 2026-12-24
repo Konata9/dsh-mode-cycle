@@ -12,12 +12,12 @@ _Goal mode: the composer stays empty; type the objective and press Enter._
 
 The plugin registers one command, **Cycle action / plan / ask / goal mode** (`Shift+Tab` by default). Each press affects only the session on screen and moves one step:
 
-| Current mode | After `Shift+Tab` | What happens                                                                |
-| ------------ | ----------------- | --------------------------------------------------------------------------- |
-| Action       | Plan              | Enter DSH's Plan mode.                                                      |
-| Plan         | Ask               | Leave Plan and enter read-only Q&A.                                         |
-| Ask          | Goal              | Leave Ask. Resume an unfinished goal, or ask for a new objective.           |
-| Goal         | Action            | Pause a goal with an objective (keeping its progress); clear an empty goal. |
+| Current mode | After `Shift+Tab` | What happens                                                                                                  |
+| ------------ | ----------------- | ------------------------------------------------------------------------------------------------------------- |
+| Action       | Plan              | Enter DSH's Plan mode.                                                                                        |
+| Plan         | Ask               | Leave Plan and enter read-only Q&A.                                                                           |
+| Ask          | Goal              | Leave Ask. Resume an unfinished goal, or ask for a new objective.                                             |
+| Goal         | Action            | Pause a goal with an objective (keeping its progress); clear an empty goal. Keep the composer draft as it is. |
 
 Which modes the cycle visits is configurable: Action and Plan are always included, while Ask and Goal can each be turned off (see [Configuration](#configuration)). **The cycle is not fixed to four modes**: turn off Ask or Goal to cycle through three modes, or turn both off to switch only between Action and Plan. The table above shows the default cycle with all four modes enabled.
 
@@ -25,10 +25,10 @@ The current mode follows DSH's own state rather than a record kept by the plugin
 
 - Plan mode is in effect (including a `/plan` selection that has not landed yet) → **Plan**.
 - Otherwise, Ask mode is in effect → **Ask**.
-- Otherwise a goal exists and is continuing on its own (active and armed), or one is waiting for its objective to be entered or confirmed → **Goal**.
+- Otherwise a goal exists and is continuing on its own (active and armed), or one is waiting for its objective to be entered → **Goal**.
 - Otherwise → **Action**.
 
-While Ask or Goal is active, the composer toolbar shows a pale-green **Ask** chip or a pale-yellow **Goal** chip. On hover or focus the icon turns into a close mark; click the chip to leave that mode. The Plan badge and goal bar stay DSH's native UI. After each switch a short notice (such as "Mode: plan") appears above the composer; the goal confirmation card appears in the same place.
+While Ask or Goal is active, the composer toolbar shows a pale-green **Ask** chip or a pale-yellow **Goal** chip. On hover or focus the icon turns into a close mark; click the chip to leave that mode. The Plan badge and goal bar stay DSH's native UI. After each switch a short notice (such as "Mode: plan") appears above the composer.
 
 ## Modes
 
@@ -61,15 +61,12 @@ _Ask mode: the pale-green Ask chip appears in the composer toolbar._
 - An unfinished goal already exists (active, paused, or blocked): `Shift+Tab` resumes it and its automatic rounds continue.
 - There is no goal, or the last one is complete:
   - With an empty composer: it stays empty and gets focus. Type the objective and press Enter to create the goal and start its automatic rounds; **no `/goal ` prefix is inserted**.
-  - With a draft in the composer: **nothing is created or run yet**. Press Enter to create the goal from that text. Pressing `Shift+Tab` to leave Goal instead opens a confirmation card, "Use this draft as the goal and start running it?":
-    - **Create and run**: creates the goal from that text, clears the composer, and starts its automatic rounds at once.
-    - **Cancel and clear** / `Esc` / one more `Shift+Tab`: clears the composer, leaves Goal, and returns to Action.
-- With an empty draft in the goal prompt, another `Shift+Tab` returns straight to Action and clears the composer without a confirmation card.
-- Switching sessions while the confirmation card is open closes the card without running or clearing the draft. Switching back and pressing `Shift+Tab` in that session shows it again.
+  - With a draft in the composer: **nothing is created or run yet**. Press Enter to create the goal from that text.
+- **Leaving Goal never costs you your text.** Pressing `Shift+Tab` (or clicking the Goal chip) while a goal objective is pending simply leaves Goal and returns to Action with the composer draft untouched — no confirmation card, no clearing. The only exception is a `/goal` command line that names no objective (a bare `/goal`, `/goal clear`, `/goal edit …`): leaving it behind would put the session straight back in Goal mode, so it is cleared.
 - A draft with attachments cannot be turned into a goal directly from the composer; remove the attachments or use `/goal <objective>`.
-- Once created or confirmed, a goal starts continuing immediately, as DSH goals do.
+- Once created, a goal starts continuing immediately, as DSH goals do.
 
-A draft that is only a slash command (such as a bare `/goal`) is not an objective. A draft starting with `/goal ` or `/目标 ` uses only the text after it as the objective; control commands such as `/goal clear` are never created as a goal. If a goal exists but its objective is blank or just a placeholder such as `/goal`, entering Goal clears it first and then asks for a new objective instead of resuming it with `/goal resume`.
+A draft that is only a slash command (such as a bare `/goal`) is not an objective, and a slash-command draft such as `/goal <objective>` is left to DSH's own command line: the plugin never claims Enter for it. Control commands such as `/goal clear` are never created as a goal. If a goal exists but its objective is blank or just a placeholder such as `/goal`, entering Goal clears it first and then asks for a new objective instead of resuming it with `/goal resume`.
 
 ## Keyboard shortcuts
 
@@ -114,7 +111,7 @@ Open **Settings → General → Edit shortcuts** (or `⌘/Ctrl+/`), find **Cycle
 
 ## Limitations
 
-- Goal is not a DSH "mode" but a persisted objective with automatic continuation. Goal mode means a goal is active and armed, or a goal objective is waiting to be entered or confirmed. Leaving pauses a goal with an objective and keeps its progress; a goal with no real objective (blank or just `/goal`) is cleared.
+- Goal is not a DSH "mode" but a persisted objective with automatic continuation. Goal mode means a goal is active and armed, or a goal objective is waiting to be entered. Leaving pauses a goal with an objective and keeps its progress; a goal with no real objective (blank or just `/goal`) is cleared. Leaving while an objective is pending keeps the composer draft, except for a `/goal` command line that names no objective.
 - When a goal's round budget is exhausted, DSH refuses `/goal resume`. The plugin shows the reason and leaves everything as it was.
 - Whether a goal is continuing is process-local state. A session that has not loaded yet may not answer, and is treated as not continuing.
 - The per-session "waiting for a goal objective" marker is saved in browser localStorage, so it survives a page reload. If storage is unavailable, it lasts only for the current page.

@@ -17,8 +17,6 @@ window.__ModuleLoader__.load({
     const namespace = 'konata9ModeCycle'
     const commandId = 'konata9.mode.cycle'
     const overlayId = 'konata9-mode-cycle.toast'
-    /** DOM id of the confirmation objective text, referenced by the alertdialog's aria-describedby. */
-    const OBJECTIVE_ID = 'konata9-mode-cycle-goal-objective'
     /** The fixed cycle order; action and plan are always visited, ask and goal are configurable. */
     const MODE_ORDER = ['action', 'plan', 'ask', 'goal']
     /** Plugin Manager configure-page cell key: <package name>#<row id from the bundle patch>. */
@@ -57,11 +55,8 @@ window.__ModuleLoader__.load({
         failed: 'Mode switch failed',
         createFailed: 'Could not create the goal',
         clearFailed: 'Could not clear the composer',
-        goalReady: 'Press Enter to create the goal, or Shift+Tab to leave',
-        confirmTitle: 'Use this draft as the goal and start running it?',
-        confirmCreate: 'Create and run',
-        confirmCancel: 'Cancel and clear',
-        confirmHint: 'Esc or Shift+Tab again cancels',
+        goalReady: 'Press Enter to create the goal; Shift+Tab leaves and keeps the draft',
+        modeActionKept: 'Mode: action (draft kept)',
         cyclePrefix: 'Cycle mode: ',
         nameAction: 'action',
         namePlan: 'plan',
@@ -103,11 +98,8 @@ window.__ModuleLoader__.load({
         failed: '模式切换失败',
         createFailed: '创建目标失败',
         clearFailed: '无法清空输入框',
-        goalReady: '按回车创建目标，或按 Shift+Tab 离开',
-        confirmTitle: '把输入框里的内容作为目标并开始执行？',
-        confirmCreate: '创建并执行',
-        confirmCancel: '取消并清空',
-        confirmHint: '按 Esc 或再按 Shift+Tab 取消',
+        goalReady: '按回车创建目标；按 Shift+Tab 退出并保留输入框内容',
+        modeActionKept: '模式：行动（已保留输入框内容）',
         cyclePrefix: '循环切换模式：',
         nameAction: '行动',
         namePlan: '计划',
@@ -364,41 +356,6 @@ window.__ModuleLoader__.load({
         textAlign: 'center',
         overflowWrap: 'anywhere',
         pointerEvents: 'none',
-      }
-    }
-
-    /** Goal-confirmation card geometry; colors come from the host theme tokens. */
-    function confirmStyle(anchor) {
-      return {
-        ...overlayBaseStyle,
-        ...floatingStyle(anchor),
-        width: 'min(440px, calc(100vw - 32px))',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '10px',
-        padding: '14px 16px',
-        color: 'var(--dsw-alias-label-primary)',
-        pointerEvents: 'auto',
-      }
-    }
-
-    /**
-     * One goal-confirmation button. The primary choice uses the host's primary-button token pair
-     * (fill + foreground), which flips correctly between light and dark; the cancel choice is a neutral
-     * outline. `hovered` swaps in the matching host hover fill.
-     */
-    function confirmButtonStyle(primary, hovered) {
-      const fill = primary ? 'var(--dsw-alias-button-primary-fill)' : 'var(--dsw-alias-bg-layer-1)'
-      const hoverFill = primary ? 'var(--dsw-alias-button-primary-hover)' : 'var(--dsw-alias-button-floating-hover)'
-      return {
-        ...overlayFont,
-        padding: '4px 12px',
-        borderRadius: 'var(--dsw-radius-sm)',
-        border: `1px solid ${primary ? 'var(--dsw-alias-button-primary-fill)' : 'var(--dsw-alias-border-l2)'}`,
-        background: hovered ? hoverFill : fill,
-        color: primary ? 'var(--dsw-alias-label-primary-foreground)' : 'var(--dsw-alias-label-primary)',
-        fontWeight: primary ? 500 : 400,
-        cursor: 'pointer',
       }
     }
 
@@ -723,8 +680,6 @@ window.__ModuleLoader__.load({
           return `${t('cyclePrefix')}${list.join(' / ')}`
         }
         const toasts = createToastStore()
-        /** The one pending goal confirmation: the objective the user is deciding whether to run. */
-        const confirmations = createSignalStore()
         const inFlight = new Set()
         /** Sessions whose goal mode is only the prompt for an objective; no goal exists yet. */
         const goalPrompts = createGoalPromptStore()
@@ -914,32 +869,22 @@ window.__ModuleLoader__.load({
 
         /**
          * Create the goal from one submitted objective, then clear the draft and report goal mode.
-         * The confirmation card and a direct composer submission share this.
+         * A failed creation keeps the draft for another attempt.
          * @param submission - `sessionId`, `input`, `objective`, and the `draft` the objective came from.
-         * @param onFailure - runs after a failed creation, once the card is gone.
          */
-        const runGoalCreation = async (submission, onFailure) => {
+        const runGoalCreation = async submission => {
           const { sessionId, input, objective, draft } = submission
           inFlight.add(sessionId)
           try {
             const created = await createGoal(sessionId, objective)
             if (!created.ok) {
               toasts.push(created.reason, 'error')
-              if (onFailure) onFailure()
               return
             }
             finishGoal(sessionId, input, draft)
           } finally {
             inFlight.delete(sessionId)
           }
-        }
-
-        /** The user confirmed the objective on the card: create the goal, clear the draft, and leave the prompt. */
-        const confirmGoal = confirmation => {
-          if (confirmations.get() !== confirmation) return
-          confirmations.clear()
-          // The card is already gone; on failure hand the keyboard back so focus does not fall to <body>.
-          void runGoalCreation(confirmation, focusComposer)
         }
 
         /** Create the goal from a plain objective submitted directly from the composer. */
@@ -951,19 +896,6 @@ window.__ModuleLoader__.load({
             draft: candidate.draft,
             objective: objectiveOf(candidate.draft),
           })
-        }
-
-        /** The user cancelled the objective on the card: clear the composer and be in action mode. */
-        const cancelGoal = confirmation => {
-          if (confirmations.get() !== confirmation) return
-          confirmations.clear()
-          if (!writeDraft(confirmation.input, '')) {
-            toasts.push(t('clearFailed'), 'error')
-            return
-          }
-          goalPrompts.delete(confirmation.sessionId)
-          focusComposer()
-          toasts.push(t('modeAction'), 'info')
         }
 
         /** Enter goal mode: resume an unfinished goal, or create one from the draft, or ask for an objective. */
@@ -989,8 +921,8 @@ window.__ModuleLoader__.load({
             focusComposer()
             return { ok: true, text: t('goalPrompt') }
           }
-          // The draft is kept as a pending objective: the goal is only created when the user confirms a
-          // leave attempt, so switching into goal mode never starts a round on its own.
+          // The draft is kept as a pending objective: only Enter (or the Send button) creates the goal,
+          // so switching into goal mode never starts a round on its own and leaving keeps the draft.
           goalPrompts.add(sessionId)
           focusComposer()
           return { ok: true, text: t('goalReady') }
@@ -1029,7 +961,11 @@ window.__ModuleLoader__.load({
           return left.ok ? enterGoal(sessionId, state) : left
         }
 
-        /** Enter action mode: leave ask, plan and goal, then resolve any pending objective prompt. */
+        /**
+         * Enter action mode: leave ask, plan and goal, then drop any pending objective prompt. The
+         * composer draft is kept as it is; only a `/goal` command line that names no objective is
+         * cleared, because leaving it behind would put the session back in goal mode.
+         */
         const enterAction = async (sessionId, state, draft, promptPending) => {
           // With goal left out of the cycle, ask can step straight to action; leave it too.
           const leftAsk = await leaveAsk(sessionId, state.askActive)
@@ -1039,16 +975,15 @@ window.__ModuleLoader__.load({
           const gone = await leaveGoal(sessionId, state.goal)
           if (!gone.ok) return gone
           if (!promptPending) return { ok: true, text: gone.cleared ? t('modeActionCleared') : t('modeAction') }
-          const objective = objectiveOf(draft)
-          if (!isGoalPromptText(draft) && isObjective(objective)) {
-            // The draft is a real objective: ask before anything runs; do not clear it yet.
-            confirmations.set({ sessionId, objective, input: state.input, draft })
-            return { ok: true, pending: true }
+          if (isGoalPromptText(draft)) {
+            // Leaving the objective prompt must not leave a `/goal` line that could run Goal again.
+            if (!writeDraft(state.input, '')) return { ok: false, reason: t('clearFailed') }
+            goalPrompts.delete(sessionId)
+            return { ok: true, text: t('modeAction') }
           }
-          // Leaving the empty objective prompt must not leave a `/goal` line that could run Goal again.
-          if (!writeDraft(state.input, '')) return { ok: false, reason: t('clearFailed') }
+          // Everything else stays in the composer: leaving goal mode never costs the user their text.
           goalPrompts.delete(sessionId)
-          return { ok: true, text: t('modeAction') }
+          return { ok: true, text: draft.trim().length > 0 ? t('modeActionKept') : t('modeAction') }
         }
 
         /** One press: read the current mode, then move one step around the cycle. */
@@ -1059,13 +994,6 @@ window.__ModuleLoader__.load({
           }
           inFlight.add(sessionId)
           try {
-            // A confirmation on screen belongs to the session on screen: the session-list
-            // subscription drops it as soon as another session takes the main view.
-            const asked = confirmations.get()
-            if (asked !== null) {
-              cancelGoal(asked)
-              return
-            }
             const state = await readState(sessionId)
             if (!state.ok) {
               toasts.push(state.reason, 'error')
@@ -1081,7 +1009,6 @@ window.__ModuleLoader__.load({
             else if (target === 'ask') entered = await enterAsk(sessionId, state)
             else if (target === 'goal') entered = await enterGoalMode(sessionId, state)
             else entered = await enterAction(sessionId, state, draft, promptPending)
-            if (entered.pending) return
             report(entered)
           } finally {
             inFlight.delete(sessionId)
@@ -1180,33 +1107,6 @@ window.__ModuleLoader__.load({
           }
         }, 'mode-cycle: shortcut')
 
-        ctx.effect(
-          () =>
-            ctx.sessions.list.subscribe(() => {
-              const pending = confirmations.get()
-              if (pending === null) return
-              const session = mainSession()
-              if (session === undefined || session.id !== pending.sessionId) confirmations.clear()
-            }),
-          'mode-cycle: confirmation follows the session on screen',
-        )
-
-        ctx.effect(() => {
-          if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined
-          const onKeyDown = event => {
-            if (event.key !== 'Escape') return
-            const pending = confirmations.get()
-            if (pending === null) return
-            // A dialog or menu owns Escape while it is open; let it close instead of cancelling the card.
-            if (document.querySelector(OPEN_MODAL) !== null) return
-            event.preventDefault()
-            event.stopPropagation()
-            cancelGoal(pending)
-          }
-          document.addEventListener('keydown', onKeyDown, true)
-          return () => document.removeEventListener('keydown', onKeyDown, true)
-        }, 'mode-cycle: confirmation keys')
-
         ctx.effect(() => {
           if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined
           document.addEventListener('keydown', onGoalKeyDown, true)
@@ -1263,67 +1163,6 @@ window.__ModuleLoader__.load({
           return value
         }
 
-        /** The goal-confirmation card: the pending objective with the create and cancel choices. */
-        const confirmCard = (confirmation, anchor, hovered, setHovered) =>
-          React.createElement(
-            'div',
-            {
-              role: 'alertdialog',
-              'aria-label': t('confirmTitle'),
-              'aria-describedby': OBJECTIVE_ID,
-              style: confirmStyle(anchor),
-            },
-            React.createElement('div', { style: { fontWeight: 600 } }, t('confirmTitle')),
-            React.createElement(
-              'div',
-              {
-                id: OBJECTIVE_ID,
-                title: confirmation.objective,
-                style: {
-                  color: 'var(--dsw-alias-label-secondary)',
-                  display: '-webkit-box',
-                  WebkitLineClamp: 2,
-                  WebkitBoxOrient: 'vertical',
-                  overflow: 'hidden',
-                  wordBreak: 'break-word',
-                },
-              },
-              confirmation.objective,
-            ),
-            React.createElement(
-              'div',
-              { style: { display: 'flex', gap: '8px', justifyContent: 'flex-end' } },
-              React.createElement(
-                'button',
-                {
-                  type: 'button',
-                  style: confirmButtonStyle(true, hovered === 'create'),
-                  onClick: () => confirmGoal(confirmation),
-                  onMouseEnter: () => setHovered('create'),
-                  onMouseLeave: () => setHovered(null),
-                },
-                t('confirmCreate'),
-              ),
-              React.createElement(
-                'button',
-                {
-                  type: 'button',
-                  autoFocus: true,
-                  style: confirmButtonStyle(false, hovered === 'cancel'),
-                  onClick: () => cancelGoal(confirmation),
-                  onMouseEnter: () => setHovered('cancel'),
-                  onMouseLeave: () => setHovered(null),
-                },
-                t('confirmCancel'),
-              ),
-            ),
-            React.createElement(
-              'div',
-              { style: { fontSize: '12px', color: 'var(--dsw-alias-label-secondary)' } },
-              t('confirmHint'),
-            ),
-          )
-
         /** One toast notice; `seq` remounts it so a repeated text still restarts the timer. */
         const toastNode = (notice, anchor) =>
           React.createElement(
@@ -1332,25 +1171,20 @@ window.__ModuleLoader__.load({
             notice.text,
           )
 
-        /** Floating overlay in shell.overlay: toast and goal confirmation, centered above the composer. */
+        /** Floating overlay in shell.overlay: the mode toast, centered above the composer. */
         const ModeOverlay = () => {
           const notice = useStoreValue(toasts)
-          const confirmation = useStoreValue(confirmations)
           const [, setSessionTick] = React.useState(0)
-          const [hovered, setHovered] = React.useState(null)
           React.useEffect(() => ctx.sessions.list.subscribe(() => setSessionTick(tick => tick + 1)), [])
           React.useEffect(() => {
-            if (notice === null || confirmation !== null) return undefined
+            if (notice === null) return undefined
             const timer = setTimeout(() => toasts.clear(), TOAST_MS)
             return () => clearTimeout(timer)
-          }, [notice, confirmation])
+          }, [notice])
           const session = mainSession()
-          const anchor = useComposerAnchor(session !== undefined && (notice !== null || confirmation !== null))
+          const anchor = useComposerAnchor(session !== undefined && notice !== null)
           // The floating layer is frame-wide; show the overlay only for the main conversation.
           if (session === undefined) return null
-          if (confirmation !== null) {
-            return confirmation.sessionId === session.id ? confirmCard(confirmation, anchor, hovered, setHovered) : null
-          }
           return notice === null ? null : toastNode(notice, anchor)
         }
 
