@@ -4,6 +4,10 @@
 
 [English](README.md) · [npm](https://www.npmjs.com/package/@konata9/dsh-mode-cycle) · [GitHub](https://github.com/Konata9/dsh-mode-cycle) · MIT · DSH `0.3.x`
 
+本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
+
+本插件优先适配 Desktop 应用，`Shift+Tab` 默认键位只在 Desktop 生效。
+
 ![切到目标模式后的输入框：淡黄色「目标」徽章，提示「请输入目标后回车」](docs/screenshots/mode-goal-light.png)
 
 _目标模式：输入框保持空白，直接写下目标按回车即可。_
@@ -77,7 +81,9 @@ DSH 的快捷键框架只允许 Desktop 的 macOS 与 Windows 使用「仅 Shift
 
 ## 安装
 
-从 npm 安装：
+本插件优先适配 Desktop 应用。浏览器（`dsh web`）下可以正常安装使用，但 DSH 会拒绝「仅 Shift」的默认键位，所以命令默认无绑定，需要在 **设置 → 通用 → 编辑快捷键** 中自行绑定。
+
+从 npm 安装（Desktop 应用，推荐）：
 
 ```sh
 dsh plugin --profile desktop add @konata9/dsh-mode-cycle
@@ -89,6 +95,12 @@ dsh plugin --profile desktop add @konata9/dsh-mode-cycle
 
 ```sh
 dsh plugin --profile desktop add github:Konata9/dsh-mode-cycle
+```
+
+从 npm 安装到浏览器（`dsh web`）：
+
+```sh
+dsh plugin --profile web add @konata9/dsh-mode-cycle
 ```
 
 也可以直接在 Desktop 的 **插件 → 添加插件** 中粘贴包名或 Git 地址。
@@ -107,6 +119,14 @@ dsh plugin --profile desktop add github:Konata9/dsh-mode-cycle
 ## 修改快捷键
 
 打开 **设置 → 通用 → 编辑快捷键**（或 `⌘/Ctrl+/`），找到 **切换 行动 / 计划 / 问答 / 目标 模式**，录制新的组合键。关闭某些模式后，命令名只列出仍在循环里的模式。
+
+## 权限与数据
+
+- 插件自身不联网、无遥测、不依赖外部服务：全部通过 DSH 自身的会话、提示词与工具服务完成。
+- 宿主端注册 `/ask` 命令、两段提示词，以及问答模式下的工具拦截（写类工具会被拒绝）。进入问答会通过 DSH 自身服务退出计划模式，并暂停正在续跑的目标。
+- 问答模式仍允许 DSH 的只读工具，包括 `web_search` 与 `web_fetch`；联网行为来自这些 DSH 工具，而不是本插件。
+- 「等待输入目标」的会话标记保存在浏览器 localStorage，`ask` 与 `goal` 偏好保存在 profile 配置里。
+- 需要 DeepSeek Harness 0.3.x（`engines.dsh: ^0.3.0-rc.4`）。
 
 ## 限制
 

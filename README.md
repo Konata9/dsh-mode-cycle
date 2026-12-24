@@ -4,6 +4,12 @@ Switch the current DeepSeek Harness session between **Action**, **Plan**, **Ask*
 
 [中文](README.zh.md) · [npm](https://www.npmjs.com/package/@konata9/dsh-mode-cycle) · [GitHub](https://github.com/Konata9/dsh-mode-cycle) · MIT · DSH `0.3.x`
 
+本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
+
+This project authorizes [DSH Plugin](https://dsh-plugin.org/) to index this repository and show its plugin information on that site.
+
+The Desktop app is the primary target: the default `Shift+Tab` binding only applies there.
+
 ![The composer in Goal mode with the pale-yellow Goal chip and the notice "Type the goal, then press Enter"](docs/screenshots/mode-goal-light.png)
 
 _Goal mode: the composer stays empty; type the objective and press Enter._
@@ -78,7 +84,9 @@ DSH's shortcut framework accepts a Shift-only default only on Desktop for macOS 
 
 ## Install
 
-From npm:
+This plugin is built for the Desktop app first. In a browser (`dsh web`) it installs and works, but DSH rejects a Shift-only default there, so the command starts unbound; bind it in **Settings → General → Edit shortcuts**.
+
+From npm (Desktop app, recommended):
 
 ```sh
 dsh plugin --profile desktop add @konata9/dsh-mode-cycle
@@ -90,6 +98,12 @@ From GitHub (no build steps and no build approval needed):
 
 ```sh
 dsh plugin --profile desktop add github:Konata9/dsh-mode-cycle
+```
+
+From npm for a browser (`dsh web`):
+
+```sh
+dsh plugin --profile web add @konata9/dsh-mode-cycle
 ```
 
 You can also open **Plugins → Add plugin** in Desktop and paste the package name or Git URL.
@@ -108,6 +122,14 @@ A mode you remove from the cycle can still be entered with its `/ask` or `/goal`
 ## Rebind the shortcut
 
 Open **Settings → General → Edit shortcuts** (or `⌘/Ctrl+/`), find **Cycle action / plan / ask / goal mode**, and record a new combination. When you disable modes, the command name lists only the modes still in the cycle.
+
+## Permissions and data
+
+- No network access, no telemetry, and no external services of its own: the plugin works through DSH's own session, prompt, and tool services.
+- The Host half registers the `/ask` command, two prompt sections, and a tool guard that refuses state-changing tools while Ask mode is active. Entering Ask leaves Plan mode and pauses a continuing goal through DSH's own services.
+- Ask mode still allows DSH's read-only tools, including `web_search` and `web_fetch`; any network traffic comes from those DSH tools, not from this plugin.
+- The per-session "waiting for a goal objective" marker is kept in the browser's local storage, and the `ask` and `goal` preferences are stored in your profile configuration.
+- Requires DeepSeek Harness 0.3.x (`engines.dsh: ^0.3.0-rc.4`).
 
 ## Limitations
 
