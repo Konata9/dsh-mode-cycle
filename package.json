@@ -1,6 +1,6 @@
 {
   "name": "@konata9/dsh-mode-cycle",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Cycle a DeepSeek Harness session between action, plan, ask and goal modes with Shift+Tab, like the mode switch in Cursor or OpenCode. Ask mode is a read-only Q&A stance.",
   "license": "MIT",
   "author": "Konata9",
