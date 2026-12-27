@@ -39,6 +39,17 @@ globalThis.document = { querySelector: () => null, querySelectorAll: () => [] }
 await import(pathToFileURL(new URL('../client.js', import.meta.url).pathname).href)
 const plugin = captured.factory(() => fakeReact)
 
+assert.deepEqual(plugin.inject, [
+  'locale',
+  'shortcuts',
+  'slots',
+  'sessions',
+  'remote',
+  'remote:commands',
+  'remote:goals',
+  'uiSession',
+])
+
 /** Let every pending microtask and timer callback of one switch settle. */
 async function flush() {
   for (let index = 0; index < 8; index += 1) await new Promise(resolve => setImmediate(resolve))

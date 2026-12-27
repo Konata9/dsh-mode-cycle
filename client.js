@@ -667,7 +667,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['locale', 'shortcuts', 'slots', 'sessions', 'remote', 'remote.commands', 'remote.goals', 'uiSession'],
+      inject: ['locale', 'shortcuts', 'slots', 'sessions', 'remote', 'remote:commands', 'remote:goals', 'uiSession'],
       apply(ctx, config) {
         const t = ctx.locale.bind(namespace)
         /** Which optional modes the cycle visits right now, read live from the volatile config. */

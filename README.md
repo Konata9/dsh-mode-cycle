@@ -2,7 +2,7 @@
 
 Switch the current DeepSeek Harness session between **Action**, **Plan**, **Ask**, and **Goal** with **Shift+Tab**, like the mode switch in Cursor or OpenCode. Plan uses DSH's native `/plan`, Goal runs DSH's native goal (`/goal`), and **Ask is a read-only Q&A mode added by this plugin** (`/ask`). The cycle is not fixed to four modes: turn Ask or Goal off in Configuration to cycle through three modes, or turn both off to switch only between Action and Plan. There is no command to remember: press the key to move to the next mode, or click the Ask or Goal chip in the composer toolbar to leave that mode.
 
-[中文](README.zh.md) · [npm](https://www.npmjs.com/package/@konata9/dsh-mode-cycle) · [GitHub](https://github.com/Konata9/dsh-mode-cycle) · MIT · DSH `0.3.x`
+[中文](README.zh.md) · [npm](https://www.npmjs.com/package/@konata9/dsh-mode-cycle) · [GitHub](https://github.com/Konata9/dsh-mode-cycle) · MIT · DSH `0.4.x`
 
 本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
 
@@ -129,7 +129,7 @@ Open **Settings → General → Edit shortcuts** (or `⌘/Ctrl+/`), find **Cycle
 - The Host half registers the `/ask` command, two prompt sections, and a tool guard that refuses state-changing tools while Ask mode is active. Entering Ask leaves Plan mode and pauses a continuing goal through DSH's own services.
 - Ask mode still allows DSH's read-only tools, including `web_search` and `web_fetch`; any network traffic comes from those DSH tools, not from this plugin.
 - The per-session "waiting for a goal objective" marker is kept in the browser's local storage, and the `ask` and `goal` preferences are stored in your profile configuration.
-- Requires DeepSeek Harness 0.3.x (`engines.dsh: ^0.3.0-rc.4`).
+- Requires DeepSeek Harness 0.4.x (`engines.dsh: ^0.4.0-rc.1`).
 
 ## Limitations
 

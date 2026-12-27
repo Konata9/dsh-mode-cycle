@@ -2,7 +2,7 @@
 
 用 **Shift+Tab** 在当前 DeepSeek Harness 会话里切换 **行动 / 计划 / 问答 / 目标** 模式，像 Cursor 或 OpenCode 的模式开关。计划沿用 DSH 原生的 `/plan`，目标模式沿用 DSH 原生的 `/goal`；**问答模式是本插件新增的只读问答模式**（`/ask`）。循环不是固定四个模式：可以在配置里关掉问答或目标，只在三个模式间切换；也可以两个都关掉，只在行动和计划两个模式间切换。不用记命令：按一下切换到下一种模式，或点击输入框工具栏的徽章直接退出问答或目标。
 
-[English](README.md) · [npm](https://www.npmjs.com/package/@konata9/dsh-mode-cycle) · [GitHub](https://github.com/Konata9/dsh-mode-cycle) · MIT · DSH `0.3.x`
+[English](README.md) · [npm](https://www.npmjs.com/package/@konata9/dsh-mode-cycle) · [GitHub](https://github.com/Konata9/dsh-mode-cycle) · MIT · DSH `0.4.x`
 
 本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
 
@@ -126,7 +126,7 @@ dsh plugin --profile web add @konata9/dsh-mode-cycle
 - 宿主端注册 `/ask` 命令、两段提示词，以及问答模式下的工具拦截（写类工具会被拒绝）。进入问答会通过 DSH 自身服务退出计划模式，并暂停正在续跑的目标。
 - 问答模式仍允许 DSH 的只读工具，包括 `web_search` 与 `web_fetch`；联网行为来自这些 DSH 工具，而不是本插件。
 - 「等待输入目标」的会话标记保存在浏览器 localStorage，`ask` 与 `goal` 偏好保存在 profile 配置里。
-- 需要 DeepSeek Harness 0.3.x（`engines.dsh: ^0.3.0-rc.4`）。
+- 需要 DeepSeek Harness 0.4.x（`engines.dsh: ^0.4.0-rc.1`）。
 
 ## 限制
 
