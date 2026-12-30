@@ -2,6 +2,9 @@
 
 Switch the current DeepSeek Harness session between **Action**, **Plan**, **Ask**, and **Goal** with **Shift+Tab**, like the mode switch in Cursor or OpenCode. Plan uses DSH's native `/plan`, Goal runs DSH's native goal (`/goal`), and **Ask is a read-only Q&A mode added by this plugin** (`/ask`). The cycle is not fixed to four modes: turn Ask or Goal off in Configuration to cycle through three modes, or turn both off to switch only between Action and Plan. There is no command to remember: press the key to move to the next mode, or click the Ask or Goal chip in the composer toolbar to leave that mode.
 
+> [!IMPORTANT]
+> **PTC presets: Ask mode has no reading tools.** In a PTC preset the model can only call `run_code`, and Ask mode blocks `run_code`. So while Ask is active, `read`, `grep`, `web_search`, `web_fetch` and the other read-only tools are unavailable too — the model can only answer from what it already knows. Use a non-PTC preset for Ask mode, or use Action / Plan mode in a PTC preset.
+
 [中文](README.zh.md) · [npm](https://www.npmjs.com/package/@konata9/dsh-mode-cycle) · [GitHub](https://github.com/Konata9/dsh-mode-cycle) · MIT · DSH `0.4.x`
 
 本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
@@ -54,8 +57,8 @@ _Plan mode: the composer toolbar shows DSH's native Plan chip._
 
 From Plan, press `Shift+Tab`, or type `/ask`, to enter Ask. `/ask <question>` enters and asks the question at once. Leave with `/ask off`, by clicking the pale-green **Ask** chip, or by pressing `Shift+Tab` again. Ask stays on until you switch away; it does not end after one answer.
 
-- **What it can do:** read files, search the codebase, inspect the session, search the web, and answer with references to what it found.
-- **What it does not do:** edit files, run shell commands, change goals, schedules or session settings, or delegate to sub-agents or workflows. Write-type tools are refused before they run. Read-only tools such as `read`, `glob`, `grep`, `web_search`, and `web_fetch` remain available.
+- **What it can do (in presets that expose those tools):** read files, search the codebase, inspect the session, search the web, and answer with references to what it found.
+- **What it does not do:** edit files, run shell commands, change goals, schedules or session settings, or delegate to sub-agents or workflows. Write-type tools are refused before they run. Read-only tools such as `read`, `glob`, `grep`, `web_search`, and `web_fetch` remain available — **except in a PTC preset** (see the note at the top).
 - **With the other modes:** only one mode is active at a time. Plan → Ask leaves Plan first, and pauses a continuing goal if there is one.
 
 ![Ask mode: the pale-green Ask chip appears in the composer toolbar](docs/screenshots/mode-ask-light.png)
@@ -127,12 +130,13 @@ Open **Settings → General → Edit shortcuts** (or `⌘/Ctrl+/`), find **Cycle
 
 - No network access, no telemetry, and no external services of its own: the plugin works through DSH's own session, prompt, and tool services.
 - The Host half registers the `/ask` command, two prompt sections, and a tool guard that refuses state-changing tools while Ask mode is active. Entering Ask leaves Plan mode and pauses a continuing goal through DSH's own services.
-- Ask mode still allows DSH's read-only tools, including `web_search` and `web_fetch`; any network traffic comes from those DSH tools, not from this plugin.
+- Ask mode still allows DSH's read-only tools, including `web_search` and `web_fetch`, when the preset offers them directly; any network traffic comes from those DSH tools, not from this plugin. A PTC preset offers only `run_code`, which Ask mode blocks.
 - The per-session "waiting for a goal objective" marker is kept in the browser's local storage, and the `ask` and `goal` preferences are stored in your profile configuration.
 - Requires DeepSeek Harness 0.4.x (`engines.dsh: ^0.4.0-rc.1`).
 
 ## Limitations
 
+- **PTC presets:** Ask mode blocks `run_code`, the only tool a PTC preset exposes, so a PTC preset has no reading tools in Ask mode and can only answer from what it already knows. Use a non-PTC preset for Ask mode.
 - Goal is not a DSH "mode" but a persisted objective with automatic continuation. Goal mode means a goal is active and armed, or a goal objective is waiting to be entered. Leaving pauses a goal with an objective and keeps its progress; a goal with no real objective (blank or just `/goal`) is cleared. Leaving while an objective is pending keeps the composer draft, except for a `/goal` command line that names no objective.
 - When a goal's round budget is exhausted, DSH refuses `/goal resume`. The plugin shows the reason and leaves everything as it was.
 - Whether a goal is continuing is process-local state. A session that has not loaded yet may not answer, and is treated as not continuing.
@@ -140,7 +144,6 @@ Open **Settings → General → Edit shortcuts** (or `⌘/Ctrl+/`), find **Cycle
 - A composer draft with attachments cannot be turned into a goal directly; the plugin asks you to remove them or use `/goal <objective>`.
 - Where the plugin has to fall back to the `/goal` command, a draft that is exactly `clear`, `pause`, or `resume`, or starts with `edit `, would be read as a goal control command. The plugin refuses it and asks you to rephrase it.
 - Ask mode's read-only rule is a tool-level constraint, not a sandbox: `read` can still open any file the normal file sandbox and permissions allow. The guard's deny list is fixed, so unknown third-party or MCP write tools are not blocked by default.
-- `run_code` (the PTC program entry) is also blocked in Ask mode. A PTC-only preset therefore has no reading tools in Ask mode and can only answer from what it already knows.
 
 ## License
 
