@@ -17,6 +17,12 @@
 
 本插件优先适配 Desktop 应用，`Shift+Tab` 默认键位只在 Desktop 生效。
 
+## 演示
+
+![按 Shift+Tab 在行动、计划、问答、目标模式间循环的 GIF 演示](docs/screenshots/demo.gif)
+
+演示依次按 **Shift+Tab** 从行动切到计划、问答、目标，再回到行动。每次切换都会在输入框上方显示模式提示，工具栏出现对应的模式徽章。
+
 ![切到目标模式后的输入框：淡黄色「目标」徽章，提示「请输入目标后回车」](docs/screenshots/mode-goal-light.png)
 
 _目标模式：输入框保持空白，直接写下目标按回车即可。_

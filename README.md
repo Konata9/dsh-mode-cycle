@@ -19,6 +19,12 @@ This project authorizes [DSH Plugin](https://dsh-plugin.org/) to index this repo
 
 The Desktop app is the primary target: the default `Shift+Tab` binding only applies there.
 
+## Demo
+
+![Cycling a session through Action, Plan, Ask, Goal and back to Action with Shift+Tab](docs/screenshots/demo.gif)
+
+The recording presses **Shift+Tab** to move from Action to Plan, to Ask, to Goal, and back to Action. Each switch shows the mode notice above the composer and the matching mode chip in the composer toolbar.
+
 ![The composer in Goal mode with the pale-yellow Goal chip and the notice "Type the goal, then press Enter"](docs/screenshots/mode-goal-light.png)
 
 _Goal mode: the composer stays empty; type the objective and press Enter._
