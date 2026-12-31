@@ -1,11 +1,17 @@
 # @konata9/dsh-mode-cycle
 
+[![npm version](https://img.shields.io/npm/v/@konata9/dsh-mode-cycle)](https://www.npmjs.com/package/@konata9/dsh-mode-cycle)
+[![npm downloads](https://img.shields.io/npm/dm/@konata9/dsh-mode-cycle)](https://www.npmjs.com/package/@konata9/dsh-mode-cycle)
+[![license](https://img.shields.io/npm/l/@konata9/dsh-mode-cycle)](./LICENSE)
+
 用 **Shift+Tab** 在当前 DeepSeek Harness 会话里切换 **行动 / 计划 / 问答 / 目标** 模式，像 Cursor 或 OpenCode 的模式开关。计划沿用 DSH 原生的 `/plan`，目标模式沿用 DSH 原生的 `/goal`；**问答模式是本插件新增的只读问答模式**（`/ask`）。循环不是固定四个模式：可以在配置里关掉问答或目标，只在三个模式间切换；也可以两个都关掉，只在行动和计划两个模式间切换。不用记命令：按一下切换到下一种模式，或点击输入框工具栏的徽章直接退出问答或目标。
 
 > [!IMPORTANT]
 > **PTC 预设：问答模式没有阅读工具。** PTC 预设下模型只能调用 `run_code`，而问答模式会拦截 `run_code`。因此问答模式生效时，`read`、`grep`、`web_search`、`web_fetch` 等只读工具也不可用，模型只能根据已有知识回答。请在非 PTC 预设下使用问答模式，或在 PTC 预设下改用行动 / 计划模式。
 
 [English](README.md) · [npm](https://www.npmjs.com/package/@konata9/dsh-mode-cycle) · [GitHub](https://github.com/Konata9/dsh-mode-cycle) · MIT · DSH `0.4.x`
+
+**能力分类**：界面与体验（interface）
 
 本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
 

@@ -1,11 +1,17 @@
 # @konata9/dsh-mode-cycle
 
+[![npm version](https://img.shields.io/npm/v/@konata9/dsh-mode-cycle)](https://www.npmjs.com/package/@konata9/dsh-mode-cycle)
+[![npm downloads](https://img.shields.io/npm/dm/@konata9/dsh-mode-cycle)](https://www.npmjs.com/package/@konata9/dsh-mode-cycle)
+[![license](https://img.shields.io/npm/l/@konata9/dsh-mode-cycle)](./LICENSE)
+
 Switch the current DeepSeek Harness session between **Action**, **Plan**, **Ask**, and **Goal** with **Shift+Tab**, like the mode switch in Cursor or OpenCode. Plan uses DSH's native `/plan`, Goal runs DSH's native goal (`/goal`), and **Ask is a read-only Q&A mode added by this plugin** (`/ask`). The cycle is not fixed to four modes: turn Ask or Goal off in Configuration to cycle through three modes, or turn both off to switch only between Action and Plan. There is no command to remember: press the key to move to the next mode, or click the Ask or Goal chip in the composer toolbar to leave that mode.
 
 > [!IMPORTANT]
 > **PTC presets: Ask mode has no reading tools.** In a PTC preset the model can only call `run_code`, and Ask mode blocks `run_code`. So while Ask is active, `read`, `grep`, `web_search`, `web_fetch` and the other read-only tools are unavailable too — the model can only answer from what it already knows. Use a non-PTC preset for Ask mode, or use Action / Plan mode in a PTC preset.
 
 [中文](README.zh.md) · [npm](https://www.npmjs.com/package/@konata9/dsh-mode-cycle) · [GitHub](https://github.com/Konata9/dsh-mode-cycle) · MIT · DSH `0.4.x`
+
+**Category:** UI & Experience (interface)
 
 本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
 
